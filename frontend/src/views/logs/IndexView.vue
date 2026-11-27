@@ -430,10 +430,32 @@ onMounted(() => {
   color: #dbe4f0;
   white-space: pre;
   background: #0b1220;
+  /* 长日志行需要横向滚动，深色底上滚动条必须一眼可见。
+     注意不要在这里写 scrollbar-width/scrollbar-color：
+     新版 Chromium 一旦识别标准属性就会忽略 ::-webkit-scrollbar，
+     退回 Windows 自动隐藏的细滚动条，反而更看不见。 */
+}
+
+.log-output::-webkit-scrollbar {
+  width: 12px;
+  height: 14px;
+}
+
+.log-output::-webkit-scrollbar-track {
+  background: rgba(148, 163, 184, 0.16);
 }
 
 .log-output::-webkit-scrollbar-thumb {
-  background-color: #334155;
+  background-color: #9fb2c9;
+  border-radius: 7px;
+}
+
+.log-output::-webkit-scrollbar-thumb:hover {
+  background-color: #cbd5e1;
+}
+
+.log-output::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .log-empty {
