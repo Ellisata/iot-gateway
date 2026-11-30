@@ -6,17 +6,7 @@ All notable changes to the iot-gateway gateway are documented here, following
 [Semantic Versioning](https://semver.org/). Chinese entries come first under
 each release, followed by English entries.
 
-## [未发布]
-
-### 新增
-
-- **开放接口推送通道最近报文**：新增 `GET /openApi/pushChannel/recentMessages`（openApi v1.24 / 4.23），返回推送引擎内存环形缓冲里的最近 100 条推送记录（载荷最多 2 KiB 预览，含目标、设备/组、记录数、状态码、耗时、大小、补发标记），供管理平台的推送通道监控展示。只读，不触达下游；记录随重启 / 热加载清空，通道未运行时 `active=false`。
-
-### Added
-
-- **Push channel recent messages in the public API**: adds `GET /openApi/pushChannel/recentMessages` (openApi v1.24 / 4.23), returning the latest 100 push records from the push engine's in-memory ring buffer (payload preview up to 2 KiB, with target, device/group, record count, status code, duration, size and replay flag) for the management platform's channel monitor. Read-only, does not touch downstreams; records are cleared on restart / hot reload, and `active=false` when the channel is not running.
-
-## [0.8.6] - 2026-11-25
+## [0.8.6] - 2026-11-30
 
 ### 新增
 
@@ -24,6 +14,7 @@ each release, followed by English entries.
 - **欧姆龙 FINS 点位级字节序布局**：四种 FINS 协议（UDP/TCP/Serial/HostLinkTCP）同样支持点位级 `ByteOrderLayout`，覆盖 16/32/64 位数值与 BCD/LBCD/Date；空串沿用设备级 `byteOrder`/`wordOrder`，读写共用同一份布局。FINS 的字符串、bool 与 8 位类型（以及任何位地址）没有点位级布局，保存时拒绝、前端不显示。后端新增协议白名单：只有 Modbus 与 FINS 接受非空布局，其余协议保存/导入时明确报错，不再「能存但被驱动静默忽略」；导入模板的布局下拉也随设备协议收敛。
 - **属性绑定点位支持两级分页选择**：新增 `GET /thingModel/pageThingModelPointDevices`（仅返回有点位的设备，带 `pointCount`，按名称/编码搜索）与 `GET /thingModel/pageThingModelPointOptions`（按设备分页的点位候选，按地址名/说明搜索），镜像到 `/agentApi`。属性弹窗改用「先设备、后点位」的选择器，全量 `listThingModelPointOptions` 保留兼容。
 - **物模型复制**：新增 `POST /thingModel/copyThingModel`，按 ID 复制一条新模型，只带基础信息（标识/名称/分类/版本/描述/状态），**不复制属性**；标识与名称自动追加 `-copy` 后缀并查重（`-copy2`…），返回 `{id, code, name}`，镜像到 `/agentApi`。控制台模型详情头新增复制按钮，复制后直接选中副本。
+- **开放接口推送通道最近报文**：新增 `GET /openApi/pushChannel/recentMessages`（openApi v1.24 / 4.23），返回推送引擎内存环形缓冲里的最近 100 条推送记录（载荷最多 2 KiB 预览，含目标、设备/组、记录数、状态码、耗时、大小、补发标记），供管理平台的推送通道监控展示。只读，不触达下游；记录随重启 / 热加载清空，通道未运行时 `active=false`。
 
 ### Added
 
@@ -31,6 +22,7 @@ each release, followed by English entries.
 - **Point-level byte order layout for Omron FINS**: all four FINS protocols (UDP/TCP/Serial/HostLinkTCP) support `ByteOrderLayout` for 16/32/64-bit numeric types plus BCD/LBCD/Date; an empty string follows the device-level `byteOrder`/`wordOrder`, and reads and writes share the layout. FINS strings, bool, 8-bit types and any bit address have no point-level layout: they are rejected on save and hidden in the dialog. The backend now enforces a protocol allowlist: only Modbus and FINS accept a non-empty layout, and other protocols return a clear error on save/import instead of storing a value the driver silently ignores. The import template's layout dropdown follows the device protocol as well.
 - **Two-level paged point picker for property binding**: adds `GET /thingModel/pageThingModelPointDevices` (only devices that have points, with `pointCount`, searchable by name/code) and `GET /thingModel/pageThingModelPointOptions` (a device's points paged, searchable by address name/label), mirrored to `/agentApi`. The property dialog now picks a device first and then a point; the full `listThingModelPointOptions` stays for compatibility.
 - **Thing-model duplication**: `POST /thingModel/copyThingModel` copies a model by ID with only its basics (code / name / category / version / description / status) and **no properties**; the code and name get a `-copy` suffix with collision avoidance (`-copy2`…), and the response returns `{id, code, name}`. Mirrored to `/agentApi`; the console's model detail header gains a duplicate action that selects the copy.
+- **Push channel recent messages in the public API**: adds `GET /openApi/pushChannel/recentMessages` (openApi v1.24 / 4.23), returning the latest 100 push records from the push engine's in-memory ring buffer (payload preview up to 2 KiB, with target, device/group, record count, status code, duration, size and replay flag) for the management platform's channel monitor. Read-only, does not touch downstreams; records are cleared on restart / hot reload, and `active=false` when the channel is not running.
 
 ### 变更
 
@@ -43,6 +35,10 @@ each release, followed by English entries.
 - **控制台表单改版**：设备对象页改为主从工作台——左侧设备列表、右侧直接管理该设备的点位，原点位页与设备页共用同一面板；设备、物模型、属性、推送通道的新增/编辑弹窗统一为分区卡片，推送通道先选类型再填参数。
 - **物模型改为主从工作台**：物模型页左侧为模型列表、右侧直接维护选中模型的属性，选中项同步到 URL（`?modelId=`），窄屏切换为「列表 / 详情」二选一；模型标识可一键复制。原独立属性页保留为旧深链与属性控制下发的返回落点，主体复用同一属性面板。
 
+### 修复
+
+- **日志预览滚动条不可见**：日志输出面板的滚动条加粗到 12px（纵向）/ 14px（横向），轨道与滑块在深色底上可辨识；不再使用 `scrollbar-width` / `scrollbar-color`，避免新版 Chromium 忽略 `::-webkit-scrollbar` 后退化成自动隐藏的细条。
+
 ### Changed
 
 - **Thing-model codes can be renamed**: the model dialog now allows editing the model code while keeping it unique across all models (`41001` on collision, `41007` when malformed). Device bindings are keyed by the model `id`, so renaming does not unbind; however, external references configured with the old code (open API, import/export, subscription mappings) must be updated — the open API locates models by code, so a later upsert with the old code creates a new model. The dialog switches its code hint to the warning color once the value is changed.
@@ -53,6 +49,10 @@ each release, followed by English entries.
 - **Property-to-point binding is strictly 1:1**: a property binds at most one point (`addressIds` capped at 1, exceeding returns the new `41022`), and binding from the point side enforces the same rule; legacy multi-bound rows still load and converge to the selected point on save.
 - **Console form redesign**: the device page becomes a master-detail workbench — a device list on the left and that device's points managed on the right, sharing one panel with the original point page; the device, thing-model, property and push-channel create/edit dialogs share sectioned cards, and a push channel picks its type before its parameters.
 - **Thing models become a master-detail workspace**: the thing-model page shows a model list on the left and manages the selected model's properties on the right, with the selection reflected in the URL (`?modelId=`); narrow screens switch between list and detail, and the model code is copied with one click. The standalone property page stays as the landing for legacy deep links and the property-control back link, reusing the same property panel.
+
+### Fixed
+
+- **Invisible scrollbars in the log preview**: the log output panel's scrollbars are thickened to 12px vertical / 14px horizontal with a visible track and thumb on the dark background; `scrollbar-width` / `scrollbar-color` are dropped so modern Chromium no longer ignores `::-webkit-scrollbar` and falls back to auto-hidden thin bars.
 
 ## [0.8.5] - 2026-11-21
 
