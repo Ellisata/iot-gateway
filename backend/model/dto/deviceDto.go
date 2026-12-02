@@ -104,8 +104,9 @@ type UpdateDeviceAddressDTO struct {
 	// ByteOrderLayout 三态：省略 = 不动；空串 = 清空覆写（回到跟随设备）；
 	// 非空 = 覆写。表单始终整份提交，故正常路径不会落到"省略"分支。
 	ByteOrderLayout *string `json:"byteOrderLayout"`
-	RwPermission    string  `json:"rwPermission"`
-	ScanFrequency   int     `json:"scanFrequency"`
+	// RwPermission 与创建接口同枚举：空串 = 不改，显式值必须是 R / W / RW。
+	RwPermission  string `json:"rwPermission" binding:"omitempty,oneof=R W RW"`
+	ScanFrequency int    `json:"scanFrequency"`
 	// PropertyID 三态：省略 = 不改；空串 = 解除绑定；非空 = 绑定到该属性。
 	PropertyID *string `json:"propertyId"`
 	// GroupID 三态：省略 = 不改；空串 = 解绑（回到 scanFrequency）；非空 = 绑到该组。
