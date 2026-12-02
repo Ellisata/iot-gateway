@@ -14,7 +14,12 @@ import (
 // AgentApiPrefix dsh（AI Agent）调用面的路径前缀。
 const AgentApiPrefix = "/agentApi"
 
-// AgentApiRoutes 把领域路由整体挂到 /agentApi 前缀下，供 dsh 调用。
+// AgentApiRoutes 把领域路由挂到 /agentApi 前缀下，供 dsh 调用。
+//
+// **用户/账号路由整组不镜像**：/profile 与 /user/password 依赖 AuthMiddleware
+// 注入的 JWT 声明（本分组免鉴权，上下文里没有身份，永远调不通）；login 对 dsh
+// 无用途（它不需要 JWT）；users 的增删改是账号管理动作，回归管理端（JWT）而不是
+// 暴露给 Agent 调用面。理由同时登记在 agentApiRoutes_test.go 的 isMirroredElsewhere。
 //
 // **出厂关闭**：由运行期开关 agentApi.enabled 控制（default.yaml 默认 false，
 // 管理端「运行开关」页可动态开闭，立即生效）。路由始终注册 —— gin 的路由表
@@ -27,7 +32,6 @@ const AgentApiPrefix = "/agentApi"
 //   - GET  /agentApi/device/deleteDevice/:id —— 删除设备（静默停掉产线采集）
 //   - GET  /agentApi/device/pageDevice —— 返回的 DeviceVO **带 protocolJson**（PLC 连接配置）
 //   - GET  /agentApi/pushChannel/* —— PushChannelVO.configJson 含 MQTT 口令等凭据
-//   - POST /agentApi/user/createUser、PUT /agentApi/user/password
 //   - POST /agentApi/systemConfig/update —— 改全局运行开关（可关闭局域网发现、
 //     设备扫描、变化才推送，或让插件在下次重启后全部失效）
 //   - POST /agentApi/control/write —— **直接写 PLC 点位**，可动作现场设备
@@ -57,7 +61,6 @@ const AgentApiPrefix = "/agentApi"
 func AgentApiRoutes(
 	r *gin.Engine,
 	cfg runtimecfg.Reader,
-	uc *controller.UserController,
 	dc *controller.DeviceController,
 	ac *controller.DeviceAddressController,
 	cgc *controller.CollectorGroupController,
@@ -91,9 +94,6 @@ func AgentApiRoutes(
 		// **必须挂在领域路由之前**——不依赖顺序，只是让读到这里的人先看见它。
 		// 分类表本身在 agentApiSurface.go，完整性由测试守住。
 		g.GET(surfacePath, SurfaceHandler)
-
-		// 用户
-		UserRoutes(g, uc)
 
 		// 设备与点位
 		DeviceRoutes(g, dc)

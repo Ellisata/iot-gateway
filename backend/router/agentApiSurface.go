@@ -90,29 +90,9 @@ const surfacePath = "/__surface"
 //
 // 分组的顺序与 agentApiRouter.go 的挂载顺序一致，便于对照。
 var agentApiSurface = map[string]SurfaceEntry{
-	// ==================== 用户 ====================
-	"POST /user/login": {
-		Access: AccessRead,
-		Params: argBody(dto.LoginDTO{}, map[string]string{
-			"password": "RSA-OAEP 加密后的密文（网关公钥加密），不是明文",
-		}),
-		Note: "换取 JWT 用。dsh 走 /agentApi 不需要它" +
-			"（本分组无鉴权），保留是因为内部路由被整组镜像过来了",
-	},
-	"GET /profile":     {Access: AccessRead, Params: argNone()},
-	"GET /users":       {Access: AccessRead, Params: argQuery(dto.PageDTO{}, nil)},
-	"GET /users/:id":   {Access: AccessRead, Params: argNone()},
-	"POST /createUser": {Access: AccessWrite, Params: argBody(dto.CreateUserDTO{}, nil)},
-	"PUT /users/:id":   {Access: AccessWrite, Params: argBody(dto.UpdateUserDTO{}, nil)},
-	"PUT /user/password": {
-		Access: AccessWrite,
-		Params: argBody(dto.ChangePasswordDTO{}, map[string]string{
-			"oldPassword":     "RSA-OAEP 加密后的密文",
-			"newPassword":     "RSA-OAEP 加密后的密文，明文长度须 ≥6",
-			"confirmPassword": "RSA-OAEP 加密后的密文，须与 newPassword 一致",
-		}),
-		Note: "改的是 **JWT 令牌所属**那个用户的密码（用户名取自令牌，请求体里不带）",
-	},
+	// 用户/账号路由**整组不镜像**（/profile、/user/password 依赖 JWT 身份；
+	// login 对 dsh 无用；users 的增删改是账号管理），所以这里没有它们的分类。
+	// 理由见 agentApiRouter.go 文件头与 agentApiRoutes_test.go 的 isMirroredElsewhere。
 
 	// ==================== 设备 ====================
 	"GET /device/pageDevice": {
