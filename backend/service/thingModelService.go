@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"iot-gateway/appError"
 	"iot-gateway/constants"
@@ -50,9 +49,9 @@ var (
 
 // ThingModelService 设备物模型服务。
 //
-// 物模型是协议无关的语义模板；本服务只维护模板本身，设备绑定与点位绑定在
-// 各自的 service 里校验。属性的 access_mode 不在这里执行，但它是读写能力的
-// 硬上界：采集侧（collector）与写入侧（ControlService）按它收紧点位权限。
+// 物模型是协议无关的语义模板；本服务只维护模板本身，点位绑定在设备地址服务里
+// 校验。属性直接绑定设备点位，设备不绑定模型。属性的 access_mode 不在这里执行，
+// 但它是读写能力的硬上界：采集侧（collector）与写入侧（ControlService）按它收紧点位权限。
 type ThingModelService struct {
 	sqliteDB *gorm.DB
 }
@@ -97,96 +96,27 @@ func normalizeThingModelBindingIDs(ids []string) ([]string, error) {
 	return out, nil
 }
 
-// syncModelDevices 以 desired 为准同步 device.model_id（事务内调用）。
+// ensureSinglePointBinding 属性与设备点位是 1 对 1：一个属性最多绑定一个点位。
 //
-// 新增设备必须存在且模型可绑定；任何被新增或解绑的设备只要还有一个点位绑着
-// 属性，就整单拒绝（41013）—— 换绑会让那些属性归属到别的模型，语义悬空。
-func syncModelDevices(tx *gorm.DB, modelID string, desiredIDs []string) error {
-	desired, err := normalizeThingModelBindingIDs(desiredIDs)
-	if err != nil {
-		return err
-	}
-	desiredSet := make(map[string]struct{}, len(desired))
-	for _, id := range desired {
-		desiredSet[id] = struct{}{}
-	}
-
-	var currentIDs []string
-	if err := tx.Model(&po.Device{}).Where("model_id = ?", modelID).Pluck("id", &currentIDs).Error; err != nil {
-		return err
-	}
-	currentSet := make(map[string]struct{}, len(currentIDs))
-	for _, id := range currentIDs {
-		currentSet[id] = struct{}{}
-	}
-
-	var added, removed []string
-	for _, id := range desired {
-		if _, ok := currentSet[id]; !ok {
-			added = append(added, id)
-		}
-	}
-	for _, id := range currentIDs {
-		if _, ok := desiredSet[id]; !ok {
-			removed = append(removed, id)
-		}
-	}
-	if len(added) == 0 && len(removed) == 0 {
-		return nil
-	}
-
-	if len(added) > 0 {
-		// 与单独改设备的规则一致：模型必须存在且启用。调用方已先落 status，
-		// 所以「同一次保存里启用模型 + 加设备」能通过。
-		if err := ensureThingModelBindable(tx, modelID); err != nil {
-			return err
-		}
-		var found []string
-		if err := tx.Model(&po.Device{}).Where("id IN ?", added).Pluck("id", &found).Error; err != nil {
-			return err
-		}
-		if len(found) != len(added) {
-			return thingModelErr(enums.DeviceNotExistsEnum)
-		}
-	}
-
-	changed := make([]string, 0, len(added)+len(removed))
-	changed = append(changed, added...)
-	changed = append(changed, removed...)
-	var lockedIDs []string
-	if err := tx.Model(&po.DeviceAddress{}).
-		Distinct("device_id").
-		Where("device_id IN ? AND property_id <> ''", changed).
-		Pluck("device_id", &lockedIDs).Error; err != nil {
-		return err
-	}
-	if len(lockedIDs) > 0 {
-		return thingModelErr(enums.ThingModelBindingLockedEnum)
-	}
-
-	now := nowString()
-	if len(added) > 0 {
-		if err := tx.Model(&po.Device{}).Where("id IN ?", added).
-			Updates(map[string]any{"model_id": modelID, "updated_at": now}).Error; err != nil {
-			return err
-		}
-	}
-	if len(removed) > 0 {
-		if err := tx.Model(&po.Device{}).Where("id IN ?", removed).
-			Updates(map[string]any{"model_id": "", "updated_at": now}).Error; err != nil {
-			return err
-		}
+// 服务层兜底在 DTO 的 max=1 之后：开放接口与测试会绕过 HTTP binding 直接调服务。
+func ensureSinglePointBinding(ids []string) error {
+	if len(ids) > 1 {
+		return thingModelErr(enums.ThingModelPropertySinglePointEnum)
 	}
 	return nil
 }
 
-// bindAddressesToProperty 把一批点位绑定到属性（事务内调用）。
+// bindAddressesToProperty 把一个点位绑定到属性（事务内调用）。
 //
-// 先复用地址侧的唯一绑定校验（validatePropertyBindingDB），再改 property_id；
-// 已绑其他属性的点位直接拒绝，绝不静默抢绑。
+// 属性与点位是 1 对 1，入参超过一个点位直接拒绝。先复用地址侧的绑定校验
+// （validatePropertyBindingDB），再改 property_id；已绑其他属性的点位直接
+// 拒绝，绝不静默抢绑。
 func bindAddressesToProperty(ctx context.Context, tx *gorm.DB, propertyID string, addressIDs []string) error {
 	ids, err := normalizeThingModelBindingIDs(addressIDs)
 	if err != nil {
+		return err
+	}
+	if err := ensureSinglePointBinding(ids); err != nil {
 		return err
 	}
 	if len(ids) == 0 {
@@ -201,68 +131,12 @@ func bindAddressesToProperty(ctx context.Context, tx *gorm.DB, propertyID string
 		return thingModelErr(enums.DeviceAddressNotExistsEnum)
 	}
 
-	deviceIDs := make([]string, 0, len(addrs))
-	seenDevice := make(map[string]struct{}, len(addrs))
-	for _, a := range addrs {
-		if _, ok := seenDevice[a.DeviceID]; ok {
-			continue
-		}
-		seenDevice[a.DeviceID] = struct{}{}
-		deviceIDs = append(deviceIDs, a.DeviceID)
-	}
-	var devices []po.Device
-	if err := tx.WithContext(ctx).Where("id IN ?", deviceIDs).Find(&devices).Error; err != nil {
-		return err
-	}
-	if len(devices) != len(deviceIDs) {
-		return thingModelErr(enums.DeviceNotExistsEnum)
-	}
-	deviceByID := make(map[string]po.Device, len(devices))
-	for _, d := range devices {
-		deviceByID[d.ID] = d
-	}
-
 	for _, a := range addrs {
 		if a.PropertyID != "" && a.PropertyID != propertyID {
 			return thingModelErr(enums.ThingModelPointBoundElsewhereEnum)
 		}
-	}
-
-	// 同一设备对同一属性只能绑一个点位。027 迁移里的部分唯一索引
-	// idx_device_address_device_property 是硬约束；这里先给出可读业务错误，
-	// 免得 SQLite 的 UNIQUE constraint 文案直接冒到界面上。
-	batchDevice := make(map[string]struct{}, len(addrs))
-	for _, a := range addrs {
-		if _, ok := batchDevice[a.DeviceID]; ok {
-			return thingModelErr(enums.ThingModelDevicePointDupEnum)
-		}
-		batchDevice[a.DeviceID] = struct{}{}
-	}
-	// 更新场景：批内只包含新增点位，同设备上“保留不动”的旧绑定也要算冲突。
-	var existing []po.DeviceAddress
-	if err := tx.WithContext(ctx).
-		Where("property_id = ? AND device_id IN ?", propertyID, deviceIDs).
-		Find(&existing).Error; err != nil {
-		return err
-	}
-	inBatch := make(map[string]struct{}, len(addrs))
-	for _, a := range addrs {
-		inBatch[a.ID] = struct{}{}
-	}
-	for _, e := range existing {
-		if _, ok := inBatch[e.ID]; !ok {
-			return thingModelErr(enums.ThingModelDevicePointDupEnum)
-		}
-	}
-
-	for _, a := range addrs {
-		device := deviceByID[a.DeviceID]
-		protocolName, err := protocolNameByID(tx.WithContext(ctx), device.ProtocolID)
-		if err != nil {
-			return err
-		}
-		if err := validatePropertyBindingDB(ctx, tx.WithContext(ctx), device, propertyID,
-			protocolName, a.DataType, a.RwPermission, false); err != nil {
+		if err := validatePropertyBindingDB(ctx, tx.WithContext(ctx), propertyID,
+			a.RwPermission, false); err != nil {
 			return err
 		}
 	}
@@ -326,25 +200,22 @@ func (s *ThingModelService) CreateThingModel(ctx context.Context, req *dto.Creat
 			CreatedAt:   now,
 			UpdatedAt:   now,
 		}
-		if err := tx.Create(model).Error; err != nil {
-			return err
-		}
-		if len(req.DeviceIDs) > 0 {
-			return syncModelDevices(tx, model.ID, req.DeviceIDs)
-		}
-		return nil
+		return tx.Create(model).Error
 	})
 }
 
 // UpdateThingModel 更新物模型。
 //
-// Code 创建后不可修改：它是导入导出与外部引用的稳定键。
+// Code 允许改名（与属性标识符同一口径），省略则保持原值。它仍是导入导出与
+// 外部引用的稳定键：改名后按旧标识配置的外部引用需同步更新；开放接口按 code
+// 定位模型，拿旧 code 再 upsert 会落成新模型。
 func (s *ThingModelService) UpdateThingModel(ctx context.Context, req *dto.UpdateThingModelDTO) error {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		return thingModelErr(enums.ParamValidEnum)
 	}
-	if req.Code != "" && !thingModelCodePattern.MatchString(strings.TrimSpace(req.Code)) {
+	code := strings.TrimSpace(req.Code)
+	if code != "" && !thingModelCodePattern.MatchString(code) {
 		return thingModelErr(enums.ThingModelCodeInvalidEnum)
 	}
 	category := strings.TrimSpace(req.Category)
@@ -361,8 +232,18 @@ func (s *ThingModelService) UpdateThingModel(ctx context.Context, req *dto.Updat
 			}
 			return err
 		}
-		if req.Code != "" && strings.TrimSpace(req.Code) != existing.Code {
-			return thingModelErr(enums.ThingModelCodeImmutableEnum)
+		// 改名仍须全表唯一：code 列有唯一索引，先显式查重，避免把约束冲突
+		// 直接漏成 500。
+		if code != "" && code != existing.Code {
+			var dupCode int64
+			if err := tx.Model(&po.ThingModel{}).
+				Where("code = ? AND id != ?", code, req.ID).
+				Count(&dupCode).Error; err != nil {
+				return err
+			}
+			if dupCode > 0 {
+				return thingModelErr(enums.ThingModelExistsEnum)
+			}
 		}
 		// 开放接口下发的自定义分类允许原样保留；新增或改挂仍只接受内置分类。
 		if category != existing.Category && !constants.IsValidThingModelCategory(category) {
@@ -386,25 +267,21 @@ func (s *ThingModelService) UpdateThingModel(ctx context.Context, req *dto.Updat
 			"description": req.Description,
 			"updated_at":  nowString(),
 		}
+		// 省略 code = 不改名（与属性的 identifier 三态同一口径）。
+		if code != "" {
+			updates["code"] = code
+		}
 		if req.Status != nil {
 			updates["status"] = *req.Status
 		}
-		// 先落模型行（含 status），再同步设备：这样同一次保存里「启用模型 + 加设备」
-		// 能看到新状态，「停用 + 加设备」会被 ensureThingModelBindable 拦下。
-		if err := tx.Model(&po.ThingModel{}).Where("id = ?", req.ID).Updates(updates).Error; err != nil {
-			return err
-		}
-		if req.DeviceIDs != nil {
-			return syncModelDevices(tx, req.ID, *req.DeviceIDs)
-		}
-		return nil
+		return tx.Model(&po.ThingModel{}).Where("id = ?", req.ID).Updates(updates).Error
 	})
 }
 
 // DeleteThingModel 删除物模型。
 //
-// 有设备绑定、或仍有指向其属性的点位时拒绝删除：静默解除绑定会让设备
-// 在界面上突然变成“未绑定”，而采集本身完全正常，问题很难被发现。
+// 仍有指向其属性的点位时拒绝删除：静默解除绑定会让点位在界面上突然
+// 变成“未绑定”，而采集本身完全正常，问题很难被发现。
 // 没有外键，属性行在同一事务里显式删除。
 func (s *ThingModelService) DeleteThingModel(ctx context.Context, id string) error {
 	return s.sqliteDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -416,10 +293,6 @@ func (s *ThingModelService) DeleteThingModel(ctx context.Context, id string) err
 			return err
 		}
 
-		var devices int64
-		if err := tx.Model(&po.Device{}).Where("model_id = ?", id).Count(&devices).Error; err != nil {
-			return err
-		}
 		var boundAddresses int64
 		if err := tx.Model(&po.DeviceAddress{}).
 			Where("property_id IN (?)",
@@ -427,7 +300,7 @@ func (s *ThingModelService) DeleteThingModel(ctx context.Context, id string) err
 			Count(&boundAddresses).Error; err != nil {
 			return err
 		}
-		if devices > 0 || boundAddresses > 0 {
+		if boundAddresses > 0 {
 			return thingModelErr(enums.ThingModelInUseEnum)
 		}
 
@@ -448,11 +321,11 @@ func (s *ThingModelService) GetThingModelByID(ctx context.Context, id string) (*
 		return nil, err
 	}
 
-	propertyCount, deviceCount, err := s.countsForModel(ctx, id)
+	propertyCount, err := s.countPropertiesForModel(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return toThingModelVO(model, propertyCount, deviceCount), nil
+	return toThingModelVO(model, propertyCount), nil
 }
 
 // PageThingModel 物模型分页查询（keyword 同时模糊匹配 code 与 name）
@@ -491,14 +364,10 @@ func (s *ThingModelService) PageThingModel(ctx context.Context, req *dto.PageThi
 	if err != nil {
 		return nil, err
 	}
-	deviceCounts, err := s.countDevicesByModel(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
 
 	records := make([]vo.ThingModelVO, len(models))
 	for i, m := range models {
-		records[i] = *toThingModelVO(m, propertyCounts[m.ID], deviceCounts[m.ID])
+		records[i] = *toThingModelVO(m, propertyCounts[m.ID])
 	}
 	return &response.PageVo[vo.ThingModelVO]{
 		Page:    req.Page,
@@ -508,17 +377,13 @@ func (s *ThingModelService) PageThingModel(ctx context.Context, req *dto.PageThi
 	}, nil
 }
 
-func (s *ThingModelService) countsForModel(ctx context.Context, id string) (int64, int64, error) {
-	var propertyCount, deviceCount int64
+func (s *ThingModelService) countPropertiesForModel(ctx context.Context, id string) (int64, error) {
+	var propertyCount int64
 	if err := s.sqliteDB.WithContext(ctx).Model(&po.ThingModelProperty{}).
 		Where("model_id = ?", id).Count(&propertyCount).Error; err != nil {
-		return 0, 0, err
+		return 0, err
 	}
-	if err := s.sqliteDB.WithContext(ctx).Model(&po.Device{}).
-		Where("model_id = ?", id).Count(&deviceCount).Error; err != nil {
-		return 0, 0, err
-	}
-	return propertyCount, deviceCount, nil
+	return propertyCount, nil
 }
 
 type modelCountRow struct {
@@ -544,25 +409,7 @@ func (s *ThingModelService) countPropertiesByModel(ctx context.Context, ids []st
 	return out, nil
 }
 
-func (s *ThingModelService) countDevicesByModel(ctx context.Context, ids []string) (map[string]int64, error) {
-	out := make(map[string]int64, len(ids))
-	if len(ids) == 0 {
-		return out, nil
-	}
-	var rows []modelCountRow
-	if err := s.sqliteDB.WithContext(ctx).Model(&po.Device{}).
-		Select("model_id, COUNT(*) AS n").
-		Where("model_id IN ?", ids).
-		Group("model_id").Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		out[r.ModelID] = r.N
-	}
-	return out, nil
-}
-
-func toThingModelVO(m po.ThingModel, propertyCount, deviceCount int64) *vo.ThingModelVO {
+func toThingModelVO(m po.ThingModel, propertyCount int64) *vo.ThingModelVO {
 	return &vo.ThingModelVO{
 		ID:            m.ID,
 		Code:          m.Code,
@@ -572,7 +419,6 @@ func toThingModelVO(m po.ThingModel, propertyCount, deviceCount int64) *vo.Thing
 		Description:   m.Description,
 		Status:        m.Status,
 		PropertyCount: propertyCount,
-		DeviceCount:   deviceCount,
 		CreatedAt:     m.CreatedAt,
 		UpdatedAt:     m.UpdatedAt,
 	}
@@ -736,15 +582,73 @@ func (s *ThingModelService) ListThingModelProperties(ctx context.Context, modelI
 	for i, p := range rows {
 		out[i] = toThingModelPropertyVO(p)
 	}
-	if err := s.fillPropertyPointCounts(ctx, out); err != nil {
+	if err := s.fillPropertyPointBindings(ctx, out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// fillPropertyPointCounts 一次性补齐属性的点位绑定数。
-// 分页后一页最多 100 个属性，按 property_id IN (...) 分组计数，避免逐行查询。
-func (s *ThingModelService) fillPropertyPointCounts(ctx context.Context, rows []vo.ThingModelPropertyVO) error {
+// ListAllThingModelProperties 跨模型列出全部属性，供设备点位表单的属性下拉。
+//
+// 点位直接绑定属性，与设备属于哪个模型无关；下拉里必须带上模型标识与名称，
+// 否则不同模型里的同名 identifier 无法区分。
+func (s *ThingModelService) ListAllThingModelProperties(ctx context.Context) ([]vo.ThingModelPropertyOptionVO, error) {
+	var props []po.ThingModelProperty
+	if err := s.sqliteDB.WithContext(ctx).
+		Order("sort_order ASC, identifier ASC").
+		Find(&props).Error; err != nil {
+		return nil, err
+	}
+	if len(props) == 0 {
+		return []vo.ThingModelPropertyOptionVO{}, nil
+	}
+
+	modelIDs := make([]string, 0)
+	seenModel := make(map[string]struct{}, len(props))
+	for _, p := range props {
+		if _, ok := seenModel[p.ModelID]; ok {
+			continue
+		}
+		seenModel[p.ModelID] = struct{}{}
+		modelIDs = append(modelIDs, p.ModelID)
+	}
+	var models []po.ThingModel
+	if err := s.sqliteDB.WithContext(ctx).Where("id IN ?", modelIDs).Find(&models).Error; err != nil {
+		return nil, err
+	}
+	modelByID := make(map[string]po.ThingModel, len(models))
+	for _, m := range models {
+		modelByID[m.ID] = m
+	}
+
+	out := make([]vo.ThingModelPropertyOptionVO, 0, len(props))
+	for _, p := range props {
+		m := modelByID[p.ModelID]
+		out = append(out, vo.ThingModelPropertyOptionVO{
+			ID:         p.ID,
+			ModelID:    p.ModelID,
+			ModelCode:  m.Code,
+			ModelName:  m.Name,
+			Identifier: p.Identifier,
+			Name:       p.Name,
+			Kind:       p.Kind,
+			AccessMode: p.AccessMode,
+			Unit:       p.Unit,
+			Status:     p.Status,
+		})
+	}
+	return out, nil
+}
+
+// fillPropertyPointBindings 一次性补齐属性的绑定点位：数量 + 首条点位的
+// 设备名/点位名（列表页列「点位数量」已改为「绑定点位」，展示
+// 设备名称.点位名称）。
+//
+// 分页后一页最多 100 个属性，按 property_id IN (...) 联表一次取回，避免逐行
+// 查询。1 对 1 下每个属性最多一条；存量多绑属性取与
+// ListThingModelPropertyPoints（抽屉/编辑弹窗的数据源）相同排序下的第一条，
+// 保证列表页展示的就是保存后保留的那条。LEFT JOIN 保证设备行缺失时仍计入数量。
+func (s *ThingModelService) fillPropertyPointBindings(ctx context.Context, rows []vo.ThingModelPropertyVO) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -752,32 +656,46 @@ func (s *ThingModelService) fillPropertyPointCounts(ctx context.Context, rows []
 	for i := range rows {
 		ids[i] = rows[i].ID
 	}
-	type countRow struct {
+	type bindingRow struct {
 		PropertyID string `gorm:"column:property_id"`
-		Count      int64  `gorm:"column:count"`
+		PointName  string `gorm:"column:point_name"`
+		DeviceName string `gorm:"column:device_name"`
 	}
-	var counts []countRow
-	if err := s.sqliteDB.WithContext(ctx).Model(&po.DeviceAddress{}).
-		Select("property_id, COUNT(*) AS count").
-		Where("property_id IN ?", ids).
-		Group("property_id").
-		Scan(&counts).Error; err != nil {
+	var bindings []bindingRow
+	if err := s.sqliteDB.WithContext(ctx).
+		Table("device_address AS a").
+		Select("a.property_id, a.name AS point_name, d.name AS device_name").
+		Joins("LEFT JOIN device AS d ON d.id = a.device_id").
+		Where("a.property_id IN ?", ids).
+		Order("a.property_id ASC, d.name ASC, a.id ASC").
+		Scan(&bindings).Error; err != nil {
 		return err
 	}
-	byID := make(map[string]int64, len(counts))
-	for _, c := range counts {
-		byID[c.PropertyID] = c.Count
+	counts := make(map[string]int64, len(bindings))
+	// bindings 已按属性分组且组内有固定顺序，每个属性第一次出现的那条即展示项。
+	first := make(map[string]bindingRow, len(bindings))
+	for _, b := range bindings {
+		counts[b.PropertyID]++
+		if _, ok := first[b.PropertyID]; !ok {
+			first[b.PropertyID] = b
+		}
 	}
 	for i := range rows {
-		rows[i].PointCount = byID[rows[i].ID]
+		rows[i].PointCount = counts[rows[i].ID]
+		if b, ok := first[rows[i].ID]; ok {
+			rows[i].PointDeviceName = b.DeviceName
+			rows[i].PointName = b.PointName
+		}
 	}
 	return nil
 }
 
 // PageThingModelProperties 分页列出某模型下的属性（排序与全量接口一致）。
 //
+// keyword 同时模糊匹配 identifier 与 name，与物模型列表的 keyword 同口径。
 // 顺带返回模型内的最大 sort_order：前端分页后看不到全量列表，新增属性要接着
-// 末尾排就得知道全量最大值，而不是当前页的最大值。
+// 末尾排就得知道全量最大值，而不是当前页的最大值 —— 所以最大值**不随 keyword
+// 变化**，始终按模型全量计算。
 func (s *ThingModelService) PageThingModelProperties(ctx context.Context, req *dto.PageThingModelPropertyDTO) (*vo.ThingModelPropertyPageVO, error) {
 	modelID := strings.TrimSpace(req.ModelID)
 	if modelID == "" {
@@ -792,6 +710,10 @@ func (s *ThingModelService) PageThingModelProperties(ctx context.Context, req *d
 	}
 
 	db := s.sqliteDB.WithContext(ctx).Model(&po.ThingModelProperty{}).Where("model_id = ?", modelID)
+	if kw := strings.TrimSpace(req.Keyword); kw != "" {
+		like := "%" + kw + "%"
+		db = db.Where("identifier LIKE ? OR name LIKE ?", like, like)
+	}
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
 		return nil, err
@@ -816,7 +738,7 @@ func (s *ThingModelService) PageThingModelProperties(ctx context.Context, req *d
 	for i, p := range rows {
 		records[i] = toThingModelPropertyVO(p)
 	}
-	if err := s.fillPropertyPointCounts(ctx, records); err != nil {
+	if err := s.fillPropertyPointBindings(ctx, records); err != nil {
 		return nil, err
 	}
 	return &vo.ThingModelPropertyPageVO{
@@ -875,173 +797,6 @@ func (s *ThingModelService) ListThingModelPropertyPoints(ctx context.Context, pr
 	return out, nil
 }
 
-// thingModelDeviceOptionLimit 设备候选单次返回上限。
-// 与绑定上限分开：这是“下拉候选”的显示上限，不是一次能绑多少个。
-const thingModelDeviceOptionLimit = 200
-
-// ListThingModelDeviceOptions 物模型表单的设备候选（远程搜索）。
-//
-// modelId 可选：传了就先校验模型存在，编辑一个已被删除的模型时能尽早失败；
-// 同时把绑定到该模型的设备排在前面，保证编辑态打开时已选设备在首批结果里。
-// keyword 模糊匹配设备名称与编码。返回全部“可绑定 + 已绑定其他模型 + 已锁”
-// 的设备，是为了让前端把不可选的原因说明白，而不是让人疑惑“设备去哪了”。
-func (s *ThingModelService) ListThingModelDeviceOptions(ctx context.Context, modelID, keyword string) (*vo.ThingModelDeviceOptionPageVO, error) {
-	modelID = strings.TrimSpace(modelID)
-	keyword = strings.TrimSpace(keyword)
-	if modelID != "" {
-		var model po.ThingModel
-		if err := s.sqliteDB.WithContext(ctx).Where("id = ?", modelID).First(&model).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, thingModelErr(enums.ThingModelNotExistsEnum)
-			}
-			return nil, err
-		}
-	}
-
-	db := s.sqliteDB.WithContext(ctx).Model(&po.Device{})
-	if keyword != "" {
-		like := "%" + keyword + "%"
-		db = db.Where("name LIKE ? OR code LIKE ?", like, like)
-	}
-	// 绑定当前模型的设备排在最前：编辑态打开弹窗时，已选设备必须在首批结果里，
-	// 否则标签只剩 id（远程搜索不会把整张设备表都发给前端）。
-	//
-	// 排序必须合成一条 Expression：GORM 的 OrderBy.MergeClause 在“表达式 + 列”
-	// 混用时会把前一条 Expression 丢掉，分两次 Order 会静默退化成只按名称排。
-	if modelID != "" {
-		db = db.Order(clause.OrderBy{Expression: clause.Expr{
-			SQL:  "CASE WHEN model_id = ? THEN 0 ELSE 1 END, name ASC, code ASC",
-			Vars: []interface{}{modelID},
-		}})
-	} else {
-		db = db.Order("name ASC, code ASC")
-	}
-	var devices []po.Device
-	if err := db.Limit(thingModelDeviceOptionLimit + 1).Find(&devices).Error; err != nil {
-		return nil, err
-	}
-	truncated := len(devices) > thingModelDeviceOptionLimit
-	if truncated {
-		devices = devices[:thingModelDeviceOptionLimit]
-	}
-
-	modelIDs := make([]string, 0)
-	seenModel := make(map[string]struct{})
-	for _, d := range devices {
-		if d.ModelID == "" {
-			continue
-		}
-		if _, ok := seenModel[d.ModelID]; ok {
-			continue
-		}
-		seenModel[d.ModelID] = struct{}{}
-		modelIDs = append(modelIDs, d.ModelID)
-	}
-	modelNames := make(map[string]string, len(modelIDs))
-	if len(modelIDs) > 0 {
-		var models []po.ThingModel
-		if err := s.sqliteDB.WithContext(ctx).Select("id", "name").
-			Where("id IN ?", modelIDs).Find(&models).Error; err != nil {
-			return nil, err
-		}
-		for _, m := range models {
-			modelNames[m.ID] = m.Name
-		}
-	}
-
-	var lockedIDs []string
-	if err := s.sqliteDB.WithContext(ctx).Model(&po.DeviceAddress{}).
-		Where("property_id <> ''").Distinct("device_id").
-		Pluck("device_id", &lockedIDs).Error; err != nil {
-		return nil, err
-	}
-	locked := make(map[string]struct{}, len(lockedIDs))
-	for _, id := range lockedIDs {
-		locked[id] = struct{}{}
-	}
-
-	out := make([]vo.ThingModelDeviceOptionVO, 0, len(devices))
-	for _, d := range devices {
-		_, isLocked := locked[d.ID]
-		out = append(out, vo.ThingModelDeviceOptionVO{
-			ID:        d.ID,
-			Code:      d.Code,
-			Name:      d.Name,
-			ModelID:   d.ModelID,
-			ModelName: modelNames[d.ModelID],
-			Locked:    isLocked,
-			Status:    d.Status,
-		})
-	}
-	return &vo.ThingModelDeviceOptionPageVO{Records: out, Truncated: truncated}, nil
-}
-
-// ListThingModelDevices 列出绑定到某模型的设备（列表页「设备数」抽屉用）。
-//
-// 不分页：这里回答的是“这个模型被哪些设备用着”，数量通常有限；真到几百台
-// 时表格自身可滚动，比再加一套分页更直接。
-func (s *ThingModelService) ListThingModelDevices(ctx context.Context, modelID string) ([]vo.ThingModelBoundDeviceVO, error) {
-	modelID = strings.TrimSpace(modelID)
-	if modelID == "" {
-		return nil, thingModelErr(enums.ParamValidEnum)
-	}
-	var model po.ThingModel
-	if err := s.sqliteDB.WithContext(ctx).Where("id = ?", modelID).First(&model).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, thingModelErr(enums.ThingModelNotExistsEnum)
-		}
-		return nil, err
-	}
-
-	var devices []po.Device
-	if err := s.sqliteDB.WithContext(ctx).
-		Where("model_id = ?", modelID).
-		Order("name ASC, code ASC").
-		Find(&devices).Error; err != nil {
-		return nil, err
-	}
-	if len(devices) == 0 {
-		return []vo.ThingModelBoundDeviceVO{}, nil
-	}
-
-	protocolIDs := make([]string, 0)
-	seenProtocol := make(map[string]struct{}, len(devices))
-	for _, d := range devices {
-		if d.ProtocolID == "" {
-			continue
-		}
-		if _, ok := seenProtocol[d.ProtocolID]; ok {
-			continue
-		}
-		seenProtocol[d.ProtocolID] = struct{}{}
-		protocolIDs = append(protocolIDs, d.ProtocolID)
-	}
-	protocolNames := make(map[string]string, len(protocolIDs))
-	if len(protocolIDs) > 0 {
-		var protocols []po.IotProtocol
-		if err := s.sqliteDB.WithContext(ctx).Select("id", "name").
-			Where("id IN ?", protocolIDs).Find(&protocols).Error; err != nil {
-			return nil, err
-		}
-		for _, p := range protocols {
-			protocolNames[p.ID] = p.Name
-		}
-	}
-
-	out := make([]vo.ThingModelBoundDeviceVO, 0, len(devices))
-	for _, d := range devices {
-		out = append(out, vo.ThingModelBoundDeviceVO{
-			ID:           d.ID,
-			Code:         d.Code,
-			Name:         d.Name,
-			ProtocolID:   d.ProtocolID,
-			ProtocolName: protocolNames[d.ProtocolID],
-			Status:       d.Status,
-		})
-	}
-	return out, nil
-}
-
 // pointOptionRow 是点位候选的联表查询行：点位自身字段 + 所属设备的展示字段。
 type pointOptionRow struct {
 	ID             string `gorm:"column:id"`
@@ -1058,34 +813,145 @@ type pointOptionRow struct {
 	ProtocolID     string `gorm:"column:protocol_id"`
 }
 
-// ListThingModelPointOptions 属性表单的点位候选：只返回已绑定该模型的设备下的点位。
+// pointOptionSelect 是点位候选联表的固定列集，全量/分页两条路径共用。
+const pointOptionSelect = "a.id, a.device_id, a.property_id, a.name, a.label, a.common_data_type, a.data_type, " +
+	"a.rw_permission, a.status, d.code AS device_code, d.name AS device_name, d.protocol_id"
+
+// ListThingModelPointOptions 属性表单的点位候选：返回全部设备的点位。
 //
+// 属性与设备之间没有绑定关系，点位可来自任意设备，因此这里不做设备过滤。
 // 用 join 一次取完，不先查 device_id 再拼大 IN —— 设备多时后者会撞 SQLite
 // 参数上限。不要求模型启用：停用的模型也必须能打开表单解绑。
-func (s *ThingModelService) ListThingModelPointOptions(ctx context.Context, modelID string) ([]vo.ThingModelPointOptionVO, error) {
-	modelID = strings.TrimSpace(modelID)
-	if modelID == "" {
-		return nil, thingModelErr(enums.ParamValidEnum)
-	}
-	var model po.ThingModel
-	if err := s.sqliteDB.WithContext(ctx).Where("id = ?", modelID).First(&model).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, thingModelErr(enums.ThingModelNotExistsEnum)
-		}
-		return nil, err
-	}
-
+//
+// 属性表单已改为「设备 → 点位」两级分页选择，此接口保留给仍按全量拉取
+// 的调用方（如 agentApi 镜像）；新页面请用 PageThingModelPointOptions。
+func (s *ThingModelService) ListThingModelPointOptions(ctx context.Context) ([]vo.ThingModelPointOptionVO, error) {
 	var rows []pointOptionRow
 	if err := s.sqliteDB.WithContext(ctx).
 		Table("device_address AS a").
-		Select("a.id, a.device_id, a.property_id, a.name, a.label, a.common_data_type, a.data_type, "+
-			"a.rw_permission, a.status, d.code AS device_code, d.name AS device_name, d.protocol_id").
+		Select(pointOptionSelect).
 		Joins("JOIN device AS d ON d.id = a.device_id").
-		Where("d.model_id = ?", modelID).
 		Order("d.name ASC, a.id ASC").
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
+	return s.pointOptionsToVOs(ctx, rows)
+}
+
+// PageThingModelPointOptions 属性表单的点位候选分页（按设备）。
+//
+// keyword 同时模糊匹配地址名与说明；空串不过滤。排序按 (名称, id)：
+// 同名的点位在批量导入后很常见，只按名称排序会让翻页重复或漏行。
+func (s *ThingModelService) PageThingModelPointOptions(
+	ctx context.Context, req *dto.PageThingModelPointOptionDTO,
+) (*response.PageVo[vo.ThingModelPointOptionVO], error) {
+	deviceID := strings.TrimSpace(req.DeviceID)
+	if deviceID == "" {
+		return nil, thingModelErr(enums.ParamValidEnum)
+	}
+
+	db := s.sqliteDB.WithContext(ctx).
+		Table("device_address AS a").
+		Where("a.device_id = ?", deviceID)
+	if keyword := strings.TrimSpace(req.Keyword); keyword != "" {
+		pattern := "%" + keyword + "%"
+		db = db.Where("a.name LIKE ? OR a.label LIKE ?", pattern, pattern)
+	}
+
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		return nil, err
+	}
+
+	var rows []pointOptionRow
+	offset := (req.Page - 1) * req.Size
+	if err := db.Select(pointOptionSelect).
+		Joins("JOIN device AS d ON d.id = a.device_id").
+		Order("a.name ASC, a.id ASC").
+		Offset(offset).Limit(req.Size).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	records, err := s.pointOptionsToVOs(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	return &response.PageVo[vo.ThingModelPointOptionVO]{
+		Page:    req.Page,
+		Size:    req.Size,
+		Total:   total,
+		Records: records,
+	}, nil
+}
+
+// PageThingModelPointDevices 属性绑定点位时的设备候选分页。
+//
+// 只返回名下至少有一个点位的设备：没有点位的设备在这里选了也没有可绑对象。
+// PointCount 一并返回，前端可以直接展示规模而不用为每台设备再查一轮。
+func (s *ThingModelService) PageThingModelPointDevices(
+	ctx context.Context, req *dto.PageThingModelPointDeviceDTO,
+) (*response.PageVo[vo.ThingModelPointDeviceVO], error) {
+	db := s.sqliteDB.WithContext(ctx).Model(&po.Device{}).
+		Where("EXISTS (SELECT 1 FROM device_address AS a WHERE a.device_id = device.id)")
+	if keyword := strings.TrimSpace(req.Keyword); keyword != "" {
+		pattern := "%" + keyword + "%"
+		db = db.Where("(name LIKE ? OR code LIKE ?)", pattern, pattern)
+	}
+
+	var total int64
+	if err := db.Count(&total).Error; err != nil {
+		return nil, err
+	}
+
+	var rows []struct {
+		ID         string `gorm:"column:id"`
+		Code       string `gorm:"column:code"`
+		Name       string `gorm:"column:name"`
+		Status     int    `gorm:"column:status"`
+		PointCount int64  `gorm:"column:point_count"`
+	}
+	pointsDB := s.sqliteDB.WithContext(ctx).
+		Table("device AS d").
+		Select("d.id, d.code, d.name, d.status, COUNT(a.id) AS point_count").
+		Joins("JOIN device_address AS a ON a.device_id = d.id")
+	if keyword := strings.TrimSpace(req.Keyword); keyword != "" {
+		pattern := "%" + keyword + "%"
+		pointsDB = pointsDB.Where("(d.name LIKE ? OR d.code LIKE ?)", pattern, pattern)
+	}
+	offset := (req.Page - 1) * req.Size
+	if err := pointsDB.
+		Group("d.id, d.code, d.name, d.status").
+		Order("d.name ASC, d.id ASC").
+		Offset(offset).Limit(req.Size).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	records := make([]vo.ThingModelPointDeviceVO, len(rows))
+	for i, r := range rows {
+		records[i] = vo.ThingModelPointDeviceVO{
+			ID:         r.ID,
+			Code:       r.Code,
+			Name:       r.Name,
+			Status:     r.Status,
+			PointCount: r.PointCount,
+		}
+	}
+	return &response.PageVo[vo.ThingModelPointDeviceVO]{
+		Page:    req.Page,
+		Size:    req.Size,
+		Total:   total,
+		Records: records,
+	}, nil
+}
+
+// pointOptionsToVOs 把点位候选联表行补全成 VO（协议类型、已绑定属性与模型名）。
+//
+// 全量选项与分页选项共用这一份映射：两处各写一份时，将来加字段只会加进
+// 其中一条路径，「分页里看不到已绑定属性」这类问题就会悄悄出现。
+func (s *ThingModelService) pointOptionsToVOs(
+	ctx context.Context, rows []pointOptionRow,
+) ([]vo.ThingModelPointOptionVO, error) {
 	if len(rows) == 0 {
 		return []vo.ThingModelPointOptionVO{}, nil
 	}
@@ -1114,13 +980,53 @@ func (s *ThingModelService) ListThingModelPointOptions(ctx context.Context, mode
 		}
 	}
 
-	var props []po.ThingModelProperty
-	if err := s.sqliteDB.WithContext(ctx).Where("model_id = ?", modelID).Find(&props).Error; err != nil {
-		return nil, err
+	propertyIDs := make([]string, 0, len(rows))
+	seenProperty := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		if r.PropertyID == "" {
+			continue
+		}
+		if _, ok := seenProperty[r.PropertyID]; ok {
+			continue
+		}
+		seenProperty[r.PropertyID] = struct{}{}
+		propertyIDs = append(propertyIDs, r.PropertyID)
 	}
-	propByID := make(map[string]po.ThingModelProperty, len(props))
-	for _, p := range props {
-		propByID[p.ID] = p
+	propByID := make(map[string]po.ThingModelProperty, len(propertyIDs))
+	if len(propertyIDs) > 0 {
+		var props []po.ThingModelProperty
+		if err := s.sqliteDB.WithContext(ctx).Where("id IN ?", propertyIDs).Find(&props).Error; err != nil {
+			return nil, err
+		}
+		for _, p := range props {
+			propByID[p.ID] = p
+		}
+	}
+
+	// 属性标识只在模型内唯一，前端展示「已绑定属性」时要带模型名才不会指向不明。
+	modelIDs := make([]string, 0)
+	seenModel := make(map[string]struct{}, len(propertyIDs))
+	for _, propertyID := range propertyIDs {
+		modelID := propByID[propertyID].ModelID
+		if modelID == "" {
+			continue
+		}
+		if _, ok := seenModel[modelID]; ok {
+			continue
+		}
+		seenModel[modelID] = struct{}{}
+		modelIDs = append(modelIDs, modelID)
+	}
+	modelNames := make(map[string]string, len(modelIDs))
+	if len(modelIDs) > 0 {
+		var models []po.ThingModel
+		if err := s.sqliteDB.WithContext(ctx).Select("id", "name").
+			Where("id IN ?", modelIDs).Find(&models).Error; err != nil {
+			return nil, err
+		}
+		for _, m := range models {
+			modelNames[m.ID] = m.Name
+		}
 	}
 
 	out := make([]vo.ThingModelPointOptionVO, 0, len(rows))
@@ -1140,6 +1046,8 @@ func (s *ThingModelService) ListThingModelPointOptions(ctx context.Context, mode
 			PropertyID:         r.PropertyID,
 			PropertyIdentifier: prop.Identifier,
 			PropertyName:       prop.Name,
+			ModelID:            prop.ModelID,
+			ModelName:          modelNames[prop.ModelID],
 			Status:             r.Status,
 		})
 	}
@@ -1153,7 +1061,7 @@ func (s *ThingModelService) CreateThingModelProperty(ctx context.Context, req *d
 	if !thingModelIdentifierPattern.MatchString(identifier) {
 		return thingModelErr(enums.ThingModelIdentifierInvalidEnum)
 	}
-	if name == "" || !isThingModelKind(req.Kind) || !isThingModelAccessMode(req.AccessMode) {
+	if name == "" || (req.Kind != "" && !isThingModelKind(req.Kind)) || !isThingModelAccessMode(req.AccessMode) {
 		return thingModelErr(enums.ParamValidEnum)
 	}
 
@@ -1202,10 +1110,12 @@ func (s *ThingModelService) CreateThingModelProperty(ctx context.Context, req *d
 
 // UpdateThingModelProperty 更新物模型属性。
 //
-// Identifier 创建后不可修改：绑定校验、映射与外部引用都靠它定位属性。
+// Identifier 可修改（模型内唯一）：点位绑定按 property_id 关联，改名不会断开；
+// 但映射、脚本与推送里按 identifier 引用它的地方需要同步更新。采集侧靠配置
+// 校验和感知改名并重建任务，记录里的 propertyCode 才会换成新值。
 func (s *ThingModelService) UpdateThingModelProperty(ctx context.Context, req *dto.UpdateThingModelPropertyDTO) error {
 	name := strings.TrimSpace(req.Name)
-	if name == "" || !isThingModelKind(req.Kind) || !isThingModelAccessMode(req.AccessMode) {
+	if name == "" || (req.Kind != "" && !isThingModelKind(req.Kind)) || !isThingModelAccessMode(req.AccessMode) {
 		return thingModelErr(enums.ParamValidEnum)
 	}
 	identifier := strings.TrimSpace(req.Identifier)
@@ -1221,17 +1131,33 @@ func (s *ThingModelService) UpdateThingModelProperty(ctx context.Context, req *d
 			}
 			return err
 		}
+		// 改名按模型内唯一校验：撞上同模型的其它属性直接拒绝，不能等到
+		// 唯一索引报错才给一个看不懂的「保存失败」。
+		renameTo := ""
 		if identifier != "" && identifier != existing.Identifier {
-			return thingModelErr(enums.ThingModelIdentifierImmutableEnum)
+			var count int64
+			if err := tx.Model(&po.ThingModelProperty{}).
+				Where("model_id = ? AND identifier = ? AND id <> ?", existing.ModelID, identifier, existing.ID).
+				Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return thingModelErr(enums.ThingModelPropertyExistsEnum)
+			}
+			renameTo = identifier
 		}
 
-		// 点位同步：先按表单解绑被移除的点位，再做 kind/access 的 41018 判定。
-		// 顺序很重要 —— 这样「改类型 + 同时清空全部绑定」可以一次保存完成，
-		// 而只要还留着任何绑定，改类型仍然被拒绝（事务回滚后绑定原样恢复）。
+		// 点位同步：先按表单解绑被移除的点位，再做 access 的 41018 判定。
+		// 顺序很重要 —— 这样「改读写模式 + 同时清空全部绑定」可以一次保存完成，
+		// 而只要还留着任何绑定，改读写模式仍然被拒绝（事务回滚后绑定原样恢复）。
+		// kind 只是说明，不参与这项判定。
 		var added []string
 		if req.AddressIDs != nil {
 			desired, err := normalizeThingModelBindingIDs(*req.AddressIDs)
 			if err != nil {
+				return err
+			}
+			if err := ensureSinglePointBinding(desired); err != nil {
 				return err
 			}
 			desiredSet := make(map[string]struct{}, len(desired))
@@ -1266,9 +1192,10 @@ func (s *ThingModelService) UpdateThingModelProperty(ctx context.Context, req *d
 			}
 		}
 
-		// 已被点位绑定后，kind/access 是绑定的兼容性前提：改了会让已有绑定
+		// 已被点位绑定后，access_mode 是绑定的兼容性前提：改了会让已有绑定
 		// 悄悄失效（采集本身照常，只是语义不对）。要求先解绑再改。
-		if req.Kind != existing.Kind || req.AccessMode != existing.AccessMode {
+		// kind 只是语义说明，改它不影响任何绑定，随时可改。
+		if req.AccessMode != existing.AccessMode {
 			var bound int64
 			if err := tx.Model(&po.DeviceAddress{}).Where("property_id = ?", req.ID).
 				Count(&bound).Error; err != nil {
@@ -1288,10 +1215,13 @@ func (s *ThingModelService) UpdateThingModelProperty(ctx context.Context, req *d
 			"sort_order":  req.SortOrder,
 			"updated_at":  nowString(),
 		}
+		if renameTo != "" {
+			updates["identifier"] = renameTo
+		}
 		if req.Status != nil {
 			updates["status"] = *req.Status
 		}
-		// 先落属性行，新增点位才能按新的 kind/access/status 校验；
+		// 先落属性行，新增点位才能按新的 access/status 校验；
 		// 保留下来的旧绑定不重复校验（模型/属性事后停用不应阻止改名保存）。
 		if err := tx.Model(&po.ThingModelProperty{}).Where("id = ?", req.ID).Updates(updates).Error; err != nil {
 			return err
@@ -1337,7 +1267,8 @@ var thingModelPropertyImportHeaders = []string{"属性标识", "名称", "数据
 //
 // 属性标识符在模型内唯一（与单条创建同口径），重复行跳过并记录原因；
 // 数据类型/读写模式接受模板下拉项「浮点（float）」「只读（R）」、中文名或 code
-// （code 忽略大小写）。排序留空时按模型内最大值 +10 顺延；其余行部分导入。
+// （code 忽略大小写）。数据类型留空表示未指定（它只是语义说明）。排序留空时按
+// 模型内最大值 +10 顺延；其余行部分导入。
 func (s *ThingModelService) ImportThingModelProperties(ctx context.Context, modelID string, data []byte) (*vo.ExcelImportResultVO, error) {
 	modelID = strings.TrimSpace(modelID)
 	if modelID == "" {
@@ -1441,9 +1372,14 @@ func validateThingModelPropertyImportRow(identifier, name, kindRaw, accessRaw, u
 	if utf8.RuneCountInString(name) > 100 {
 		return "", "", "名称不能超过100个字符"
 	}
-	kind, kindOK := constants.ParseEnumValue(kindRaw, deviceKindCodes, deviceKindDisplayNames)
-	if !kindOK {
-		return "", "", "数据类型须为下拉选项（如「浮点（float）」）"
+	// 数据类型只是语义说明：留空 = 未指定，填了才要求是下拉项之一。
+	kind = ""
+	if kindRaw != "" {
+		var kindOK bool
+		kind, kindOK = constants.ParseEnumValue(kindRaw, deviceKindCodes, deviceKindDisplayNames)
+		if !kindOK {
+			return "", "", "数据类型须为下拉选项（如「浮点（float）」），留空表示未指定"
+		}
 	}
 	accessMode, accessOK := constants.ParseEnumValue(accessRaw, thingModelAccessModeCodes, thingModelAccessModeDisplayNames)
 	if !accessOK {
@@ -1469,7 +1405,7 @@ func (s *ThingModelService) GenerateThingModelPropertyImportTemplate() (*bytes.B
 			{
 				Col:     2,
 				Options: constants.BuildEnumOptions(deviceKindCodes, deviceKindDisplayNames),
-				Prompt:  "请选择数据类型",
+				Prompt:  "可选，仅作说明；留空表示未指定",
 			},
 			{
 				Col:     3,

@@ -32,19 +32,14 @@ func TestRemoteSmokeRoundTripsTreeRows(t *testing.T) {
 	if password == "" {
 		password = "root"
 	}
-	database := fmt.Sprintf("root.dbeco_iotdb_%d", time.Now().UnixNano())
+	database := fmt.Sprintf("root.gateway_smoke_%d", time.Now().UnixNano())
 	configJSON := fmt.Sprintf(`{"host":%q,"port":%q,"username":%q,"password":%q,"database":%q,"spoolDisabled":true}`, host, port, username, password, database)
 	channel, err := newIoTDBChannel(nil, &po.PushChannel{ID: "smoke", Name: "IoTDB smoke", Type: "iotdb-tree", ConfigJSON: configJSON})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
-		channel.poolMu.Lock()
-		if channel.pool != nil {
-			channel.pool.Close()
-			channel.pool = nil
-		}
-		channel.poolMu.Unlock()
+		channel.Stop()
 		session := client.NewSession(channel.sessionConfig())
 		if err := session.Open(false, int(connectTimeout.Milliseconds())); err != nil {
 			t.Errorf("open cleanup session: %v", err)
@@ -56,12 +51,20 @@ func TestRemoteSmokeRoundTripsTreeRows(t *testing.T) {
 		}
 	}()
 
-	channel.tryConnect()
+	channel.Start()
+	deadline := time.After(2*connectTimeout + 5*time.Second)
+	for !channel.Connected() {
+		select {
+		case <-deadline:
+			t.Fatalf("channel did not connect: %s", channel.ob.LastErr())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 	if !channel.Connected() {
 		t.Fatalf("IoTDB did not connect: %s", channel.ob.LastErr())
 	}
 	collectedAt := time.Now().Add(-time.Second).Format("2006-01-02 15:04:05.000")
-	builder := newInsertBuilder(channel.cfg.safeDatabase)
+	builder := newInsertBuilder(channel.cfg.safeDatabase, channel.cfg.location)
 	builder.Append(push.PushBatch{
 		CollectedAt: collectedAt,
 		Records: []collector.CollectedRecord{{
@@ -78,9 +81,12 @@ func TestRemoteSmokeRoundTripsTreeRows(t *testing.T) {
 	if !channel.write(builder.Payload()) {
 		t.Fatalf("IoTDB write failed: %s", channel.ob.LastErr())
 	}
-	// Reopening a channel clears its local schema cache. Replay must also
-	// succeed when every series already exists on the server.
-	channel.schemas = make(map[string]struct{})
+	// Reconnection clears the local schema cache, then replay must still succeed.
+	channel.connected.Store(false)
+	channel.tryConnect()
+	if !channel.Connected() {
+		t.Fatalf("channel failed to reconnect: %s", channel.ob.LastErr())
+	}
 	if err := channel.TestConnectivity(); err != nil || !channel.write(builder.Payload()) {
 		t.Fatalf("IoTDB reinitialization and replay failed: %v %s", err, channel.ob.LastErr())
 	}

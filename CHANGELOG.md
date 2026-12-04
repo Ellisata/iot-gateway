@@ -6,7 +6,127 @@ All notable changes to the iot-gateway gateway are documented here, following
 [Semantic Versioning](https://semver.org/). Chinese entries come first under
 each release, followed by English entries.
 
-## [Unreleased]
+## [0.8.6] - 2026-11-30
+
+### 新增
+
+- **Modbus 点位级字节序布局**：设备点位新增「字节序布局」配置（`device_address.byte_order`），留空 = 跟随设备 `protocol_json`。可选集合按值宽度：16 位 `ABCD`/`BADC`，32 位 `ABCD`/`CDAB`/`BADC`/`DCBA`，64 位 `ABCDEFGH`/`CDABGHEF`/`BADCFEHG`/`HGFEDCBA`/`GHEFCDAB`/`DCBAHGFE`，字符串仅 `ABCD`/`BADC`。切换数据类型会清空失效布局；保存与 Excel 导入按宽度校验。采集、控制下发与点位扫描共用同一布局，布局参与配置校验和，改完热加载生效。导入模板新增第七列「字节序布局」，旧六列文件仍可导入。
+- **欧姆龙 FINS 点位级字节序布局**：四种 FINS 协议（UDP/TCP/Serial/HostLinkTCP）同样支持点位级 `ByteOrderLayout`，覆盖 16/32/64 位数值与 BCD/LBCD/Date；空串沿用设备级 `byteOrder`/`wordOrder`，读写共用同一份布局。FINS 的字符串、bool 与 8 位类型（以及任何位地址）没有点位级布局，保存时拒绝、前端不显示。后端新增协议白名单：只有 Modbus 与 FINS 接受非空布局，其余协议保存/导入时明确报错，不再「能存但被驱动静默忽略」；导入模板的布局下拉也随设备协议收敛。
+- **属性绑定点位支持两级分页选择**：新增 `GET /thingModel/pageThingModelPointDevices`（仅返回有点位的设备，带 `pointCount`，按名称/编码搜索）与 `GET /thingModel/pageThingModelPointOptions`（按设备分页的点位候选，按地址名/说明搜索），镜像到 `/agentApi`。属性弹窗改用「先设备、后点位」的选择器，全量 `listThingModelPointOptions` 保留兼容。
+- **物模型复制**：新增 `POST /thingModel/copyThingModel`，按 ID 复制一条新模型，只带基础信息（标识/名称/分类/版本/描述/状态），**不复制属性**；标识与名称自动追加 `-copy` 后缀并查重（`-copy2`…），返回 `{id, code, name}`，镜像到 `/agentApi`。控制台模型详情头新增复制按钮，复制后直接选中副本。
+- **开放接口推送通道最近报文**：新增 `GET /openApi/pushChannel/recentMessages`（openApi v1.24 / 4.23），返回推送引擎内存环形缓冲里的最近 100 条推送记录（载荷最多 2 KiB 预览，含目标、设备/组、记录数、状态码、耗时、大小、补发标记），供管理平台的推送通道监控展示。只读，不触达下游；记录随重启 / 热加载清空，通道未运行时 `active=false`。
+
+### Added
+
+- **Point-level byte order layout for Modbus points**: points gain a byte-order layout setting (`device_address.byte_order`); empty follows the device's `protocol_json`. Available layouts depend on value width: `ABCD`/`BADC` for 16-bit, `ABCD`/`CDAB`/`BADC`/`DCBA` for 32-bit, `ABCDEFGH`/`CDABGHEF`/`BADCFEHG`/`HGFEDCBA`/`GHEFCDAB`/`DCBAHGFE` for 64-bit, and `ABCD`/`BADC` for strings. Switching the data type clears a layout that no longer applies; saving and Excel import validate against the width. Collection, control writes and point scan share the same layout, which is part of the config checksum, so changes apply via hot reload. The import template gains a seventh "byte order layout" column; old six-column files still import.
+- **Point-level byte order layout for Omron FINS**: all four FINS protocols (UDP/TCP/Serial/HostLinkTCP) support `ByteOrderLayout` for 16/32/64-bit numeric types plus BCD/LBCD/Date; an empty string follows the device-level `byteOrder`/`wordOrder`, and reads and writes share the layout. FINS strings, bool, 8-bit types and any bit address have no point-level layout: they are rejected on save and hidden in the dialog. The backend now enforces a protocol allowlist: only Modbus and FINS accept a non-empty layout, and other protocols return a clear error on save/import instead of storing a value the driver silently ignores. The import template's layout dropdown follows the device protocol as well.
+- **Two-level paged point picker for property binding**: adds `GET /thingModel/pageThingModelPointDevices` (only devices that have points, with `pointCount`, searchable by name/code) and `GET /thingModel/pageThingModelPointOptions` (a device's points paged, searchable by address name/label), mirrored to `/agentApi`. The property dialog now picks a device first and then a point; the full `listThingModelPointOptions` stays for compatibility.
+- **Thing-model duplication**: `POST /thingModel/copyThingModel` copies a model by ID with only its basics (code / name / category / version / description / status) and **no properties**; the code and name get a `-copy` suffix with collision avoidance (`-copy2`…), and the response returns `{id, code, name}`. Mirrored to `/agentApi`; the console's model detail header gains a duplicate action that selects the copy.
+- **Push channel recent messages in the public API**: adds `GET /openApi/pushChannel/recentMessages` (openApi v1.24 / 4.23), returning the latest 100 push records from the push engine's in-memory ring buffer (payload preview up to 2 KiB, with target, device/group, record count, status code, duration, size and replay flag) for the management platform's channel monitor. Read-only, does not touch downstreams; records are cleared on restart / hot reload, and `active=false` when the channel is not running.
+
+### 变更
+
+- **物模型标识支持改名**：编辑物模型时可修改模型标识，全表仍保持唯一（撞名报 `41001`，格式非法报 `41007`）。设备绑定按模型 `id` 关联，改名不断绑；但开放接口、导入导出与订阅映射里按旧标识配置的引用需同步更新——开放接口按 code 定位模型，拿旧标识再 upsert 会落成新模型。编辑弹窗在标识被改动时把提示切到警示色。
+- **物模型属性标识符支持改名**：编辑属性时可修改标识符，模型内仍保持唯一（撞名报 `41003`，格式非法报 `41008`）。点位绑定按 `property_id` 关联，改名不断绑；但映射、脚本与推送里按旧标识符命中的引用需同步更新。采集侧把属性标识符纳入配置校验和，改名后自动热加载，记录中的 `propertyCode` 随新值更新；错误码 `41009` 保留但不再下发。
+- **物模型属性列表展示绑定点位**：属性与点位已改为 1 对 1，「点位数」恒为 0/1、没有信息量，该列改为「绑定点位」，直接展示 `设备名称.点位名称`（点击仍打开点位明细抽屉），未绑定显示「未绑定」。属性分页与全量接口的响应新增 `pointDeviceName` / `pointName`；存量多绑数据显示首个点位并以 `+N` 提示剩余条数。
+- 依赖 SDK **v0.6.0** 与官方驱动 **v0.6.1**（新增 FINS 点位级布局）：线协议 `APIVersion` 由 4 进位到 5，**全部插件必须与主二进制成对重编**；旧插件在新网关、新插件在旧网关上均会在握手期被拒绝。
+- **物模型属性数据类型改为纯说明**：属性的 `kind` 不再作为点位绑定的兼容性前提（不再报 `41016`），绑定点位时不校验类型；管理页面（属性列表、新增/编辑弹窗、点位选择器）不再展示数据类型，新建、编辑、Excel 导入与开放接口均允许留空（未指定）。被点位绑定后仍禁止修改 `accessMode`（`41018`），但 `kind` 随时可改。采集与推送本就不依赖属性类型，运行时行为不变。
+- **属性与点位改为严格 1 对 1**：一个属性最多绑定一个点位（`addressIds` 上限 1，超出报新错误码 `41022`），从点位侧绑定同样受约束；存量多绑属性照常读取，保存时收敛为选中的那一条。
+- **控制台表单改版**：设备对象页改为主从工作台——左侧设备列表、右侧直接管理该设备的点位，原点位页与设备页共用同一面板；设备、物模型、属性、推送通道的新增/编辑弹窗统一为分区卡片，推送通道先选类型再填参数。
+- **物模型改为主从工作台**：物模型页左侧为模型列表、右侧直接维护选中模型的属性，选中项同步到 URL（`?modelId=`），窄屏切换为「列表 / 详情」二选一；模型标识可一键复制。原独立属性页保留为旧深链与属性控制下发的返回落点，主体复用同一属性面板。
+
+### 修复
+
+- **日志预览滚动条不可见**：日志输出面板的滚动条加粗到 12px（纵向）/ 14px（横向），轨道与滑块在深色底上可辨识；不再使用 `scrollbar-width` / `scrollbar-color`，避免新版 Chromium 忽略 `::-webkit-scrollbar` 后退化成自动隐藏的细条。
+
+### Changed
+
+- **Thing-model codes can be renamed**: the model dialog now allows editing the model code while keeping it unique across all models (`41001` on collision, `41007` when malformed). Device bindings are keyed by the model `id`, so renaming does not unbind; however, external references configured with the old code (open API, import/export, subscription mappings) must be updated — the open API locates models by code, so a later upsert with the old code creates a new model. The dialog switches its code hint to the warning color once the value is changed.
+- **Thing-model property identifiers can be renamed**: the property dialog now allows editing the identifier while keeping it unique within the model (`41003` on collision, `41008` when malformed). Point bindings are keyed by `property_id`, so renaming does not unbind; mappings, scripts and pushes that match the old identifier must be updated. The collector includes property identifiers in its config checksum, so a rename hot-reloads and new records carry the new `propertyCode`; error code `41009` is kept but no longer emitted.
+- **Property list shows the bound point**: properties and points are now 1:1, so a point count of 0/1 carries no information. The column becomes "Bound Point" and shows `deviceName.pointName` directly (clicking still opens the point detail drawer), with "Not bound" when empty. The paged and full property responses gain `pointDeviceName` / `pointName`; legacy multi-bound rows show the first point plus `+N` remaining.
+- Depends on SDK **v0.6.0** and official drivers **v0.6.1** (adding the FINS point-level layout): the wire `APIVersion` moves from 4 to 5, so **all plugins must be rebuilt together** with the main binary; old plugins are rejected at handshake by a new gateway, and vice versa.
+- **Thing-model property data type is now descriptive only**: a property's `kind` is no longer a binding compatibility prerequisite (the `41016` check is gone), so point type is not validated on binding; the admin UI (property list, create/edit dialog and point picker) no longer shows it, and create, edit, Excel import and the open API all accept an empty value (unspecified). A point-bound property still locks `accessMode` (`41018`), while `kind` can change at any time. Collection and pushing never depended on the property type, so runtime behavior is unchanged.
+- **Property-to-point binding is strictly 1:1**: a property binds at most one point (`addressIds` capped at 1, exceeding returns the new `41022`), and binding from the point side enforces the same rule; legacy multi-bound rows still load and converge to the selected point on save.
+- **Console form redesign**: the device page becomes a master-detail workbench — a device list on the left and that device's points managed on the right, sharing one panel with the original point page; the device, thing-model, property and push-channel create/edit dialogs share sectioned cards, and a push channel picks its type before its parameters.
+- **Thing models become a master-detail workspace**: the thing-model page shows a model list on the left and manages the selected model's properties on the right, with the selection reflected in the URL (`?modelId=`); narrow screens switch between list and detail, and the model code is copied with one click. The standalone property page stays as the landing for legacy deep links and the property-control back link, reusing the same property panel.
+
+### Fixed
+
+- **Invisible scrollbars in the log preview**: the log output panel's scrollbars are thickened to 12px vertical / 14px horizontal with a visible track and thumb on the dark background; `scrollbar-width` / `scrollbar-color` are dropped so modern Chromium no longer ignores `::-webkit-scrollbar` and falls back to auto-hidden thin bars.
+
+## [0.8.5] - 2026-11-21
+
+### 新增
+
+- **物模型属性独立页与属性级控制下发**：属性从模型抽屉独立为页面（`/industrial/thing-model/:id/properties`，支持按标识符/名称筛选、点位抽屉与「控制下发」入口）。一个属性可绑定多台设备的点位，属性控制页按设备分行、逐台确认写入；实时页与属性页共用写入弹窗（`ControlWriteDialog`）。
+- **物模型菜单开关**：运行开关新增 `ui.thingModelMenu.enabled`（`default.yaml` 的 `ui` 段，热读）。关闭只隐藏左侧「物模型」菜单，路由、数据与采集均不受影响。
+- **开放接口点位对象补充属性字段**：4.3 批量点位标签与 4.4/4.5 点位对象统一返回 `propertyId` / `propertyIdentifier` / `propertyName` / `propertyModelId` / `propertyModelName`（未绑定为空串）；新增 `listAllThingModelProperties` 跨模型属性下拉，并镜像到 `/agentApi`。
+- **Apache IoTDB 2.x 推送通道**：新增 `iotdb-v2` 时序通道，经官方 Go 原生客户端（Thrift RPC，纯 Go 免 CGO，默认 6667）写入 IoTDB 2.x 树模型。每个 `(设备, 点位)` 映射为设备路径 `{database}.{device}_{address}_{hash}`，value 按 `kind` 落到 `value_bool` / `value_int` / `value_float` / `value_str` 测量列，`quality` 与物模型/属性编码逐行写入；支持单机与集群（`nodes`）、TLS、RPC 压缩、攒批与断网缓存补发。序列依赖服务端 `enable_auto_create_schema=true`（2.x 默认）。
+
+### 变更
+
+- **物模型不再绑定设备**：移除 `deviceIds` 与设备页的物模型选择（`device.model_id` 列仅保留旧库兼容），属性通过 `addressIds` 直接绑定任意设备的点位，单次上限仍为 200。采集记录的 `thingModelCode` 改由点位绑定的属性所属模型推导。开放接口配置同步支持点位级 `modelCode`，设备级 `modelCode` 仅作默认命名空间；设备导入模板由 6 列减为 5 列（去掉「物模型」）。物模型删除保护改为仅看属性是否仍被点位绑定（`41005`）。
+- **推送按「设备 + 采集组 + 物模型」拆帧**：同一设备的点位绑定不同模型时拆成多帧，保证帧内 `thingModelCode` 一致、主题模板不串。
+- **接口调整**：移除 `listThingModelDeviceOptions`、`listThingModelDevices` 与物模型列表的 `deviceCount`；`listThingModelPointOptions` 改为返回全部设备点位；设备点位对象补充 `propertyModelId` / `propertyModelName`；属性分页新增 `keyword`（同时匹配标识符与名称）。菜单与文档中的「设备地址标签」统一更名为「设备点位」。
+- **时序入库组件独立为可复用 Go 模块**：新增仓库内模块 `github.com/Ellisata/iot-gateway/tsdb`，集中通用记录模型、`Writer`/`Sink` 契约、投递层（非阻塞队列、断网缓存、补发与最近写入观测）及 TDengine / InfluxDB / IoTDB 后端；`backend/push` 以适配器与类型别名沿用原通道 API，MQTT / HTTP / Kafka / OPC UA 通道无需改动。Docker 构建纳入 `tsdb/` 作为本地 `replace` 目标。
+
+### Added
+
+- **Standalone property page and property-level control**: properties move out of the model drawer into their own page (`/industrial/thing-model/:id/properties`, with identifier/name search, a point drawer and a control entry). One property may bind points across devices; the property control page lists devices separately and confirms each write per device. The realtime page and the property control page share one write dialog (`ControlWriteDialog`).
+- **Thing-model menu switch**: runtime config gains `ui.thingModelMenu.enabled` (`ui` section of `default.yaml`, hot-read). Turning it off only hides the sidebar entry; routes, data and collection are unaffected.
+- **OpenAPI point objects gain property fields**: batch point labels (4.3) and point objects (4.4/4.5) now return `propertyId` / `propertyIdentifier` / `propertyName` / `propertyModelId` / `propertyModelName` (empty when unbound). Adds `listAllThingModelProperties` for a cross-model property picker, mirrored to `/agentApi`.
+- **Apache IoTDB 2.x push channel**: a new `iotdb-v2` time-series channel writes to the IoTDB 2.x tree model through the official Go native client (Thrift RPC, pure Go, CGO-free, port 6667). Each `(device, point)` maps to a device path `{database}.{device}_{address}_{hash}`; values land in `value_bool` / `value_int` / `value_float` / `value_str` measurements by `kind`, with `quality` and thing-model/property codes written row by row. Supports standalone and cluster (`nodes`), TLS, RPC compression, batching and offline spool replay. Time-series auto-creation relies on the server's `enable_auto_create_schema=true` (the 2.x default).
+
+### Changed
+
+- **Thing models no longer bind devices**: `deviceIds` and the device-page model picker are removed (`device.model_id` is kept only for old databases). Properties bind points of any device through `addressIds`, still capped at 200 per request. `thingModelCode` in collection records is derived from the model owning the point's bound property. OpenAPI config sync supports point-level `modelCode` with device-level `modelCode` as the default namespace; the device import template drops from six columns to five (no "thing model" column). Model deletion is now blocked only when its properties are still bound to points (`41005`).
+- **Push frames are bucketed by device + group + thing model**: points tied to different models on one device are split into separate frames so `thingModelCode` stays consistent per frame and topic templates never cross models.
+- **API changes**: `listThingModelDeviceOptions`, `listThingModelDevices` and the model list's `deviceCount` are removed; `listThingModelPointOptions` now returns points from all devices; device point objects gain `propertyModelId` / `propertyModelName`; property paging gains `keyword` (matches identifier and name). "Device address label" is renamed to "device point" across menus and docs.
+- **Time-series ingestion extracted into a reusable Go module**: a new in-repo module `github.com/Ellisata/iot-gateway/tsdb` houses the neutral record model, the `Writer`/`Sink` contracts, the delivery layer (non-blocking queue, offline spool, replay and recent-write observation) and the TDengine / InfluxDB / IoTDB backends. `backend/push` keeps its channel API through an adapter and type aliases, so MQTT / HTTP / Kafka / OPC UA channels are untouched. The Docker build includes `tsdb/` as the local `replace` target.
+
+## [0.8.4] - 2026-11-20
+
+### 修复
+
+- **同一串口上的多台设备交替超时**：串口独占驱动（`SerialExclusive`）的采集互斥从
+  「设备」提升到「物理端口」，同一端口上的所有设备（含控制下发）共用一把总线锁，
+  整条总线串行收发。端口名按 `driver.CanonicalSerialPort` 归一（Windows 大小写与
+  `\\.\`、Linux `/dev/serial/by-id` 软链），与插件共享句柄的判据一致。
+- **跨插件共用物理口**（issue #2 的终局修复）：同一端口上分属**不同协议**的设备，
+  若所用插件都声明了 `SerialProxy`，采集任务会打开网关串口代理 —— 物理句柄只由
+  网关主进程持有，插件经 `serial.open/lock/read/write/unlock/close` 反向 RPC 收发
+  字节，并共用网关的跨进程总线锁（`pluginhost/serialhost.go`）。混有不支持代理的
+  插件时保持各自直连并 WARN（需分口或 DTU）；同协议共用为 INFO（插件进程内
+  `driversdk/serialbus` 已共享句柄）。设计见 `backend/specs/serial-proxy.md`。
+- 依赖 SDK **v0.5.0**（`driver.CanonicalSerialPort`、`driversdk/serialbus`、
+  `driversdk/serialproxy`）。网关新增直接依赖 `github.com/goburrow/serial`（BSD-3），
+  仅用于代理持有物理端口。
+
+### Fixed
+
+- **Multiple devices on one serial port timed out alternately**: the collection
+  mutex for serial-exclusive drivers (`SerialExclusive`) is now keyed by
+  **physical port** instead of device. Every device on the same port (including
+  control writes) shares one bus lock, so the whole bus is serialized. Port names
+  are canonicalized with `driver.CanonicalSerialPort` (Windows case / `\\.\`,
+  Linux `/dev/serial/by-id` symlinks), matching the rule plugins use to share
+  handles.
+- **Cross-plugin sharing of one physical port** (the end-game fix for issue #2):
+  when devices on one port belong to **different protocols** and every plugin
+  involved declares `SerialProxy`, task construction enables the gateway serial
+  proxy — the gateway process owns the only physical handle and plugins exchange
+  bytes over the `serial.open/lock/read/write/unlock/close` reverse RPC, sharing
+  the gateway's cross-process bus lock (`pluginhost/serialhost.go`). A port that
+  mixes in a plugin without proxy support stays direct with a WARN (split it or
+  use a DTU); a bus shared by one protocol is INFO (the in-process
+  `driversdk/serialbus` already shares the handle). Design:
+  `backend/specs/serial-proxy.md`.
+- Depends on SDK **v0.5.0** (`driver.CanonicalSerialPort`,
+  `driversdk/serialbus`, `driversdk/serialproxy`). The gateway gains a direct
+  dependency on `github.com/goburrow/serial` (BSD-3), used only by the proxy to
+  own the physical port.
+
+## [0.8.3] - 2026-11-20
 
 ### 新增
 
@@ -26,6 +146,10 @@ each release, followed by English entries.
 - **WAL 维护器不再把进程内备份快照误报为外部读者**：备份期间跳过 “pinned by an external reader” 的 WARN（降级为 Debug）。CLI 跨进程备份仍可能看到该 WARN，属预期。
 - **点位属性绑定唯一性**：设备点位创建/修改（含 `/openApi` 配置同步 upsert）新增「同一设备同一属性只能绑一个点位」校验，先返回 `41021` 而不是 SQLite 唯一约束原文。属性改类型/读写模式前可同时清空绑定，一次保存完成。
 
+### 修复
+
+- **实时值长文本撑破单元格**：实时监控与设备点位列表里的长十六进制 / 字符串值改为单行省略号截断，悬停显示完整值，质量标签不再被挤出单元格。
+
 ### Added
 
 - **Local backup and restore (P0)**: introduces the `.igbak` bundle (manifest + consistent `VACUUM INTO` snapshot + external `default.yaml` / `<APP_ENV>.yaml` / plugin manifest). Online backups do not block collection or pushing; the scheduler runs every 6 hours by default and keeps 14 bundles / 512 MB, deleting the oldest when over the limit. Restore requires the gateway to be stopped: it verifies sha256, `integrity_check`, schema compatibility and the data-directory lock, then replaces the `db` / `-wal` / `-shm` trio together and keeps the old database as `*.pre-restore-<timestamp>`. Both `takeover` (keep the gateway ID) and `clone` (regenerate the ID) identity modes are supported. CLI: `iot-gateway backup create|list|verify`, `iot-gateway restore --bundle ... [--identity clone] [--restore-config] [--yes]`. Design: `backend/specs/data-backup.md`.
@@ -43,6 +167,10 @@ each release, followed by English entries.
 - **One gateway instance per data directory**: startup takes an OS-level exclusive lock on the data directory (Unix `flock` / Windows `LockFileEx`) and refuses to start when it is held. This also lets `restore` reliably decide whether the service is stopped.
 - **WAL maintainer no longer reports in-process backup snapshots as external readers**: the "pinned by an external reader" warning is suppressed (logged at Debug) while a snapshot is running. A cross-process CLI backup may still produce it, which is expected.
 - **One point per device per property**: creating/updating a device point (including the `/openApi` config-sync upsert) now enforces a single point per device/property pair, returning `41021` instead of the raw SQLite unique-constraint message. Changing a property's type or access mode can clear its bindings in the same save.
+
+### Fixed
+
+- **Long live values no longer break the cell**: long hex/string values in realtime monitoring and the device-point list are clipped to one line with an ellipsis and shown in full on hover, so the quality pill is no longer pushed out of the cell.
 
 ## [0.8.2] - 2026-11-17
 

@@ -23,6 +23,8 @@
 | v1.6 | 2026-11-09 | 设备 / 点位删除新增触发规则引用保护：被事件触发规则引用时返回 `40063` / `40064`，批量整批不删 |
 | v1.7 | 2026-11-11 | `/openApi` 新增配置同步接口（能力协商、五域只读、推送通道/告警 Webhook/运行开关/设备点位批量写），见 [openApi.md](openApi.md) 4.16 |
 | v1.8 | 2026-11-16 | `/openApi` 新增推送通道运行状态 `GET /openApi/pushChannel/status`（引擎内存快照，管理平台按网关聚合监控），见 [openApi.md](openApi.md) 4.22 |
+| v1.9 | 2026-11-27 | `/openApi` 新增推送通道最近报文 `GET /openApi/pushChannel/recentMessages`（引擎内存环形缓冲，最近 100 条 / 2 KiB 预览，管理平台通道监控），见 [openApi.md](openApi.md) 4.23 |
+| v1.10 | 2026-12-02 | 用户/账号接口**整组移出** `/agentApi`（`/profile`、`/user/password` 依赖 JWT 身份，`/user/login` 对 dsh 无用，`users` 增删改属账号管理）；领域接口数校正为 148（含清单 149），见 §0 |
 
 ---
 
@@ -32,18 +34,20 @@
 
 | 通道 | 覆盖范围 | 认证方式 | Agent 友好度 |
 | ---- | -------- | -------- | ------------ |
-| **dsh 专用** `/agentApi/*` | **全部 111 个领域接口**（含全部写操作） | **无任何鉴权**（出厂**关闭**，需在「运行开关」页开启 `agentApi.enabled`） | ★★★ 开启后直接可用 |
+| **dsh 专用** `/agentApi/*` | **148 个领域接口**（含全部写操作，用户/账号接口除外） | **无任何鉴权**（出厂**关闭**，需在「运行开关」页开启 `agentApi.enabled`） | ★★★ 开启后直接可用 |
 | **开放接口** `/openApi/*` | 只读查询 + 控制下发 + 物模型批量 upsert | 请求头 `X-Api-Key` | ★★★ 直接可用 |
 | **管理接口**（根路径） | 只读 + 全部编辑能力 | `Authorization: Bearer <JWT>` | ★ 需先完成 RSA-OAEP 登录 |
 
 **决策规则：**
 
-- **dsh 一律走 `/agentApi/*`** —— 它是为 dsh 专门准备的整组镜像，覆盖内部接口的
-  **全部**能力（111 条，与根路径一一对应），**不需要任何凭据**。
+- **dsh 一律走 `/agentApi/*`** —— 它是为 dsh 专门准备的领域镜像（148 条），
+  **不需要任何凭据**。**用户/账号接口是例外，整组不镜像**：`/profile`、
+  `/user/password` 依赖 JWT 注入的身份（免鉴权分组里永远调不通），`/user/login`
+  对 dsh 无用途，`users` 的增删改属于账号管理动作 —— 需要它们时走 JWT 通道。
 - `/agentApi` **出厂关闭**（`agentApi.enabled=false`）。关闭时整组返回 403
   （业务码 `10005`，包括清单端点与 `/agentApi/systemConfig/update`），
   必须在管理端登录后于「运行开关」页开启；开启是立即生效的。
-- 只在 `/agentApi` 尚未覆盖某个新接口时，才需要回落到 JWT 通道。
+- 用户/账号接口与 `/agentApi` 尚未覆盖的新接口，需要回落到 JWT 通道。
 
 ### 0.1 先调清单端点，拿到每个接口的分类与参数
 
@@ -53,7 +57,7 @@
 GET /agentApi/__surface        # 无需任何凭据
 ```
 
-它返回 **112 条**接口的分类（111 个领域接口 + 清单自身）**与逐条参数表**：
+它返回 **149 条**接口的分类（148 个领域接口 + 清单自身）**与逐条参数表**：
 
 ```json
 {
@@ -172,7 +176,9 @@ GET /agentApi/__surface        # 无需任何凭据
 | `POST /agentApi/device/batchDeleteDevice` | 批量删除设备，连带删掉其全部点位 |
 | `GET /agentApi/device/pageDevice` | 返回的 `DeviceVO` **带 `protocolJson`**（PLC 连接配置） |
 | `GET /agentApi/pushChannel/*` | `configJson` 含 MQTT 口令等凭据 |
-| `POST /agentApi/user/createUser`、`PUT /agentApi/user/password` | 账号管理 |
+
+> 用户/账号接口（`/user/*`、`/profile`、`/users*`、`/createUser`）**不在镜像内**，
+> 仍只走管理端 JWT —— 既因为它们大多依赖登录态，也因为账号管理不该暴露给免鉴权调用面。
 
 **这个分组只在网关处于隔离工业内网、或 dsh 与网关同机时才成立。**
 若网关会暴露到不可信网络，必须先给它加回鉴权。
@@ -180,7 +186,7 @@ GET /agentApi/__surface        # 无需任何凭据
 **收回这个口子的方式**（无需改动任何路由注册）：
 删掉 [middleware/authMiddleware.go](../middleware/authMiddleware.go) 里的
 `agentApiPrefix` 常量与 `isPublicPath` 中对应的那一行 `HasPrefix` 判断即可
-—— `/agentApi` 下 111 条路由会立刻全部要求 JWT。
+—— `/agentApi` 下 148 条领域路由会立刻全部要求 JWT。
 设计取舍见 [router/agentApiRouter.go](../router/agentApiRouter.go) 文件头注释。
 
 **两个分组都是显式白名单**（`/openApi` 与 `/agentApi` 各自如此）：
@@ -202,7 +208,7 @@ GET /agentApi/__surface        # 无需任何凭据
 | GET | `/health` | 健康检查，返回 `{"status":"ok"}`（**裸 JSON，非统一信封**） | 真的无凭据 |
 | POST | `/user/login` | 登录换取 JWT（**账号密码需 RSA 加密**，见 §2.2） | 真的无凭据（登录本身不能要求已登录） |
 | GET | `/admin/*` | 内嵌 Vue 管理前端静态资源（SPA 回退 index.html） | 真的无凭据（只是静态文件） |
-| **ALL** | **`/agentApi/*`** | **dsh 调用面，111 条接口** | **真的无凭据 —— 风险最高，见 §0** |
+| **ALL** | **`/agentApi/*`** | **dsh 调用面，148 条领域接口**（用户/账号接口除外） | **真的无凭据 —— 风险最高，见 §0** |
 | ALL | `/openApi/*` | 对外只读接口 | **免的只是 JWT，仍要 `X-Api-Key`** |
 
 除上表外，其余接口都需要 JWT。
@@ -359,6 +365,7 @@ Agent 不应在无用户意图时自行调用。
 | POST | `/openApi/thingModel/batchDelete` | **物模型批量删除**（按 `code`，连带其属性） | Body: `codes`*[]（≤200） | `OpenApiThingModelBatchDeleteVO` |
 | POST | `/openApi/thingModelProperty/batchDelete` | **物模型属性批量删除**（按 `modelCode` + `identifier`） | Body: `items`*[]（≤200） | `OpenApiThingModelPropertyBatchDeleteVO` |
 | GET | `/openApi/pushChannel/status` | 推送通道运行状态（引擎内存快照，计数重启清零） | — | `[]ChannelStatusVO` |
+| GET | `/openApi/pushChannel/recentMessages` | 推送通道最近推送报文（引擎内存环形缓冲，最近 100 条 / 2 KiB 载荷预览） | `channelId`*, `limit`(1~100) | `PushRecentMessagesVO` |
 
 > 注意 `POST /openApi/device/names` 与 `POST /openApi/deviceAddress/labels` 虽是 POST，
 > 但**是纯查询、无副作用** —— 用 POST 是因为 ID 数组放在 Body 里（列表可能很长）。
@@ -743,11 +750,11 @@ Agent 调用前应先获得用户明确意图。
 0. **启动时先调 `GET /agentApi/__surface`**（§0.1），用返回的 `access`/`confirm`
    构建自己的工具策略——哪些可以直接调、哪些必须先问人。**不要把这个分类硬编码进
    提示词**：网关加接口时清单会自动更新，硬编码的会静默过期。
-1. **一律走 `/agentApi/*`**：把本文 §3 / §4 里的**每一个**路径前面加上 `/agentApi`
-   就是 dsh 的调用地址，无需任何凭据、无需登录流程。
+1. **一律走 `/agentApi/*`**：把本文 §3 / §4 里的领域路径前面加上 `/agentApi`
+   就是 dsh 的调用地址，无需任何凭据、无需登录流程。**用户/账号接口除外**（整组不镜像）。
    例：`GET /device/pageDevice` → `GET /agentApi/device/pageDevice`。
 2. **不要让 dsh 走 JWT 通道**：RSA 加密登录对 Agent 是纯粹的负担，
-   而 `/agentApi` 已覆盖全部 111 条接口，没有能力缺口。
+   而 `/agentApi` 已覆盖 148 条领域接口，能力缺口只剩用户/账号管理。
 3. **调用编辑接口前**：把 §4.1 的两条高危提示写进 Agent 的工具描述里
    —— 尤其是「删除接口是 GET」这条，它是最容易造成不可逆损失的一个坑。
    无鉴权通道下这个坑的后果更重：**没有凭据这一层兜底，误调的门槛只剩工具描述**。

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,10 +46,11 @@ type iotdbChannel struct {
 	connected atomic.Bool
 
 	poolMu sync.RWMutex
-	pool   *client.SessionPool
+	pool   *rpcSessionPool
 
-	schemaMu sync.Mutex
-	schemas  map[string]struct{}
+	schemaMu    sync.Mutex
+	schemaLocks map[string]*sync.Mutex
+	schemas     map[string]struct{}
 
 	done    chan struct{}
 	mu      sync.Mutex
@@ -79,6 +79,7 @@ func newIoTDBChannel(db *gorm.DB, stored *po.PushChannel) (*iotdbChannel, error)
 		cfg:         cfg,
 		sig:         stored.ID + "|" + stored.Name + "|" + stored.ConfigJSON,
 		recent:      push.NewRecentRing(push.RecentPushRingSize),
+		schemaLocks: make(map[string]*sync.Mutex),
 		schemas:     make(map[string]struct{}),
 	}
 	ch.ob = push.NewOutbox(push.OutboxConfig{
@@ -94,12 +95,12 @@ func newIoTDBChannel(db *gorm.DB, stored *po.PushChannel) (*iotdbChannel, error)
 }
 
 func (ch *iotdbChannel) TestConnectivity() error {
-	session := client.NewSession(ch.sessionConfig())
-	if err := session.Open(false, int(connectTimeout.Milliseconds())); err != nil {
+	session, err := newRPCSession(ch.cfg)
+	if err != nil {
 		return fmt.Errorf("iotdb: connect failed: %w", err)
 	}
 	defer session.Close()
-	if err := ch.ensureDatabase(&session); err != nil {
+	if err := ch.ensureDatabase(session); err != nil {
 		return fmt.Errorf("iotdb: ensure database failed: %w", err)
 	}
 	return nil
@@ -140,22 +141,22 @@ func (ch *iotdbChannel) Stop() {
 	ch.mu.Unlock()
 
 	ch.ob.Close()
+	ch.poolMu.Lock()
+	pool := ch.pool
+	ch.pool = nil
+	ch.poolMu.Unlock()
+	if pool != nil {
+		pool.Close()
+	}
 	<-ch.done
 	ch.ob.Wait()
 	ch.connected.Store(false)
-
-	ch.poolMu.Lock()
-	if ch.pool != nil {
-		ch.pool.Close()
-		ch.pool = nil
-	}
-	ch.poolMu.Unlock()
 }
 
 func (ch *iotdbChannel) run() {
 	defer close(ch.done)
 	writer := &push.AggregateWriter{
-		New:      func() push.Aggregator { return newInsertBuilder(ch.cfg.safeDatabase) },
+		New:      func() push.Aggregator { return newInsertBuilder(ch.cfg.safeDatabase, ch.cfg.location) },
 		Write:    ch.write,
 		MaxRows:  ch.cfg.batchRows(),
 		Interval: ch.cfg.batchInterval(),
@@ -173,7 +174,7 @@ func (ch *iotdbChannel) run() {
 		drainer := &push.GroupedDrainer{
 			Tag:     "iotdb",
 			Spool:   ch.ob.Spool(),
-			New:     func() push.Aggregator { return newInsertBuilder(ch.cfg.safeDatabase) },
+			New:     func() push.Aggregator { return newInsertBuilder(ch.cfg.safeDatabase, ch.cfg.location) },
 			Write:   ch.write,
 			MaxRows: ch.cfg.batchRows(),
 			Observe: ch.observeWrite,
@@ -193,29 +194,33 @@ func (ch *iotdbChannel) run() {
 }
 
 func (ch *iotdbChannel) tryConnect() {
-	session := client.NewSession(ch.sessionConfig())
-	if err := session.Open(false, int(connectTimeout.Milliseconds())); err != nil {
+	session, err := newRPCSession(ch.cfg)
+	if err != nil {
 		ch.setConnectionError(fmt.Errorf("connect failed: %w", err))
 		return
 	}
 	defer session.Close()
-	if err := ch.ensureDatabase(&session); err != nil {
+	if err := ch.ensureDatabase(session); err != nil {
 		ch.setConnectionError(fmt.Errorf("ensure database failed: %w", err))
 		return
 	}
 
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+	if !ch.running {
+		return
+	}
+	ch.schemaMu.Lock()
+	ch.schemas = make(map[string]struct{})
+	ch.schemaMu.Unlock()
+
 	ch.poolMu.Lock()
 	if ch.pool == nil {
-		pool := client.NewSessionPool(&client.PoolConfig{
-			Host:            ch.cfg.Host,
-			Port:            ch.cfg.port(),
-			UserName:        ch.cfg.Username,
-			Password:        ch.cfg.Password,
-			FetchSize:       1024,
-			TimeZone:        ch.cfg.TimeZone,
-			ConnectRetryMax: 1,
-		}, ch.cfg.batchWorkers(), int(connectTimeout.Milliseconds()), int(connectTimeout.Milliseconds()), false)
-		ch.pool = &pool
+		poolSize := ch.cfg.batchWorkers()
+		if ch.cfg.spoolEnabled() {
+			poolSize++
+		}
+		ch.pool = newRPCSessionPool(ch.cfg, poolSize)
 	}
 	ch.poolMu.Unlock()
 	ch.connected.Store(true)
@@ -223,25 +228,14 @@ func (ch *iotdbChannel) tryConnect() {
 	ch.ob.Notify()
 }
 
-func (ch *iotdbChannel) ensureDatabase(session *client.Session) error {
-	return createTreeSchema(session, "CREATE DATABASE "+ch.cfg.safeDatabase, client.DatabaseAlreadyExists)
-}
-
-// The Tree dialect reports existing schema with a status code instead of
-// accepting IF NOT EXISTS. Propagate every other DDL or transport failure.
-func createTreeSchema(session *client.Session, stmt string, existsCode int32) error {
-	err := session.ExecuteNonQueryStatement(stmt)
+func (ch *iotdbChannel) ensureDatabase(session *rpcSession) error {
+	err := session.ExecuteNonQueryStatement("CREATE DATABASE " + ch.cfg.safeDatabase)
+	if err == nil {
+		return nil
+	}
 	var failure *client.ExecutionError
-	if errors.As(err, &failure) {
-		if failure.Code == existsCode {
-			return nil
-		}
-		if existsCode == client.PathAlreadyExist && failure.Code == 503 {
-			path := strings.Fields(stmt)[2]
-			if strings.TrimRight(failure.Message, "s.") == "Path ["+path+"] already exist" {
-				return nil
-			}
-		}
+	if errors.As(err, &failure) && failure.Code == client.DatabaseAlreadyExists {
+		return nil
 	}
 	return err
 }
@@ -276,14 +270,14 @@ func (ch *iotdbChannel) write(payload string) bool {
 	defer pool.PutBack(session)
 
 	for _, row := range rows {
-		if err := ch.ensurePointSchema(&session, row.Path); err != nil {
-			ch.setWriteError(fmt.Errorf("ensure schema for %s: %w", row.Path, err), true)
+		if err := ch.ensurePointSchema(session, row.Path); err != nil {
+			ch.setWriteError(fmt.Errorf("ensure schema for %s: %w", row.Path, err), requiresReconnect(err))
 			return false
 		}
 	}
 	devices, measurements, dataTypes, values, timestamps := splitInsertRows(rows)
 	if err := session.InsertRecords(devices, measurements, dataTypes, values, timestamps); err != nil {
-		ch.setWriteError(fmt.Errorf("insert records: %w", err), true)
+		ch.setWriteError(fmt.Errorf("insert records: %w", err), requiresReconnect(err))
 		return false
 	}
 	ch.ob.MarkPublished(1)
@@ -291,37 +285,52 @@ func (ch *iotdbChannel) write(payload string) bool {
 }
 
 type schemaField struct {
-	name     string
-	dataType string
-	encoding string
+	name       string
+	dataType   client.TSDataType
+	encoding   client.TSEncoding
+	compressor client.TSCompressionType
 }
 
 var pointSchema = []schemaField{
-	{name: "value_bool", dataType: "BOOLEAN", encoding: "RLE"},
-	{name: "value_int", dataType: "INT64", encoding: "TS_2DIFF"},
-	{name: "value_float", dataType: "DOUBLE", encoding: "GORILLA"},
-	{name: "value_str", dataType: "TEXT", encoding: "PLAIN"},
-	{name: "value_kind", dataType: "TEXT", encoding: "PLAIN"},
-	{name: "quality", dataType: "INT32", encoding: "RLE"},
-	{name: "protocol", dataType: "TEXT", encoding: "PLAIN"},
-	{name: "thing_model_code", dataType: "TEXT", encoding: "PLAIN"},
-	{name: "property_code", dataType: "TEXT", encoding: "PLAIN"},
+	{name: "value_bool", dataType: client.BOOLEAN, encoding: client.RLE, compressor: client.SNAPPY},
+	{name: "value_int", dataType: client.INT64, encoding: client.TS_2DIFF, compressor: client.SNAPPY},
+	{name: "value_float", dataType: client.DOUBLE, encoding: client.GORILLA, compressor: client.SNAPPY},
+	{name: "value_str", dataType: client.TEXT, encoding: client.PLAIN, compressor: client.SNAPPY},
+	{name: "value_kind", dataType: client.TEXT, encoding: client.PLAIN, compressor: client.SNAPPY},
+	{name: "quality", dataType: client.INT32, encoding: client.RLE, compressor: client.SNAPPY},
+	{name: "protocol", dataType: client.TEXT, encoding: client.PLAIN, compressor: client.SNAPPY},
+	{name: "thing_model_code", dataType: client.TEXT, encoding: client.PLAIN, compressor: client.SNAPPY},
+	{name: "property_code", dataType: client.TEXT, encoding: client.PLAIN, compressor: client.SNAPPY},
 }
 
-func (ch *iotdbChannel) ensurePointSchema(session *client.Session, path string) error {
+func (ch *iotdbChannel) ensurePointSchema(session *rpcSession, path string) error {
 	ch.schemaMu.Lock()
-	defer ch.schemaMu.Unlock()
+	lock := ch.schemaLocks[path]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		ch.schemaLocks[path] = lock
+	}
+	ch.schemaMu.Unlock()
+
+	lock.Lock()
+	defer lock.Unlock()
+	ch.schemaMu.Lock()
 	if _, exists := ch.schemas[path]; exists {
+		ch.schemaMu.Unlock()
 		return nil
 	}
-	for _, field := range pointSchema {
-		stmt := fmt.Sprintf("CREATE TIMESERIES %s.%s WITH DATATYPE=%s, ENCODING=%s, COMPRESSOR=SNAPPY",
-			path, field.name, field.dataType, field.encoding)
-		if err := createTreeSchema(session, stmt, client.PathAlreadyExist); err != nil {
-			return err
-		}
+	ch.schemaMu.Unlock()
+
+	paths := make([]string, len(pointSchema))
+	for i, field := range pointSchema {
+		paths[i] = path + "." + field.name
 	}
+	if err := session.CreateMultiTimeseries(paths, pointSchema); err != nil {
+		return err
+	}
+	ch.schemaMu.Lock()
 	ch.schemas[path] = struct{}{}
+	ch.schemaMu.Unlock()
 	return nil
 }
 

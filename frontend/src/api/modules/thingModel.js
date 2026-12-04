@@ -37,25 +37,6 @@ export function getThingModels() {
 }
 
 /**
- * 物模型表单的设备候选（支持 keyword 远程搜索）
- * @param {Object} [params]
- * @param {string} [params.modelId] 编辑时传入：校验模型存在，并把已绑定该模型的设备排在结果最前
- * @param {string} [params.keyword] 模糊匹配设备名称与编码
- * @returns {Promise<{records:Array<{id:string,code:string,name:string,modelId:string,modelName:string,locked:boolean,status:number}>,truncated:boolean}>}
- * 单次最多返回 200 条；truncated=true 表示还有更多结果，继续输入关键字缩小范围。
- */
-export function listThingModelDeviceOptions(params = {}) {
-  return request({
-    url: '/thingModel/listThingModelDeviceOptions',
-    method: 'get',
-    params: {
-      modelId: params.modelId || undefined,
-      keyword: params.keyword || undefined,
-    },
-  })
-}
-
-/**
  * 列出绑定到某属性的设备点位（属性列表「点位数」抽屉）
  * @param {string} propertyId
  * @returns {Promise<Array<{addressId:string,deviceId:string,deviceCode:string,deviceName:string,name:string,label:string,commonDataType:string,dataType:string,rwPermission:string,status:number}>>}
@@ -69,28 +50,66 @@ export function listThingModelPropertyPoints(propertyId) {
 }
 
 /**
- * 列出绑定到某模型的设备（列表页「设备数」抽屉）
- * @param {string} modelId
- * @returns {Promise<Array<{id:string,code:string,name:string,protocolId:string,protocolName:string,status:number,locked:boolean}>>}
+ * 属性表单的点位候选：全部设备的点位（属性与设备无绑定关系）
+ * @returns {Promise<Array<{addressId:string,deviceId:string,deviceCode:string,deviceName:string,name:string,label:string,kind:string,rwPermission:string,propertyId:string,propertyIdentifier:string,propertyName:string,status:number}>>}
  */
-export function listThingModelDevices(modelId) {
+export function listThingModelPointOptions() {
   return request({
-    url: '/thingModel/listThingModelDevices',
+    url: '/thingModel/listThingModelPointOptions',
     method: 'get',
-    params: { modelId },
   })
 }
 
 /**
- * 属性表单的点位候选：只含已绑定该模型的设备下的点位
- * @param {string} modelId
- * @returns {Promise<Array<{addressId:string,deviceId:string,deviceCode:string,deviceName:string,name:string,label:string,kind:string,rwPermission:string,propertyId:string,propertyIdentifier:string,propertyName:string,status:number}>>}
+ * 属性绑定点位的第一级：设备候选（分页 + 关键词）
+ * @param {Object} params
+ * @param {number} params.page
+ * @param {number} params.size
+ * @param {string} [params.keyword] 同时模糊匹配设备名称与编码
+ * @returns {Promise<{page:number,size:number,total:number,records:Array<{id:string,code:string,name:string,status:number,pointCount:number}>}>}
  */
-export function listThingModelPointOptions(modelId) {
+export function pageThingModelPointDevices(params = {}) {
   return request({
-    url: '/thingModel/listThingModelPointOptions',
+    url: '/thingModel/pageThingModelPointDevices',
     method: 'get',
-    params: { modelId },
+    params: {
+      page: params.page,
+      size: params.size,
+      keyword: params.keyword || undefined,
+    },
+  })
+}
+
+/**
+ * 属性绑定点位的第二级：某设备的点位候选（分页 + 关键词）
+ * @param {Object} params
+ * @param {string} params.deviceId
+ * @param {number} params.page
+ * @param {number} params.size
+ * @param {string} [params.keyword] 同时模糊匹配地址名与说明
+ * @returns {Promise<{page:number,size:number,total:number,records:Array}>} 记录字段与 listThingModelPointOptions 一致
+ */
+export function pageThingModelPointOptions(params = {}) {
+  return request({
+    url: '/thingModel/pageThingModelPointOptions',
+    method: 'get',
+    params: {
+      deviceId: params.deviceId,
+      page: params.page,
+      size: params.size,
+      keyword: params.keyword || undefined,
+    },
+  })
+}
+
+/**
+ * 跨模型的属性下拉（设备点位绑定属性用）
+ * @returns {Promise<Array<{id:string,modelId:string,modelCode:string,modelName:string,identifier:string,name:string,kind:string,accessMode:string,unit:string,status:number}>>}
+ */
+export function listAllThingModelProperties() {
+  return request({
+    url: '/thingModel/listAllThingModelProperties',
+    method: 'get',
   })
 }
 
@@ -102,13 +121,26 @@ export function listThingModelPointOptions(modelId) {
  * @param {string} [data.category] 分类 code
  * @param {string} [data.version] 版本号，默认 1.0.0
  * @param {string} [data.description]
- * @param {string[]} [data.deviceIds] 创建时一并绑定的设备
  */
 export function createThingModel(data) {
   return request({
     url: '/thingModel/createThingModel',
     method: 'post',
     data,
+  })
+}
+
+/**
+ * 复制物模型为一条新记录（只复制基础信息，不复制属性）
+ * 标识与名称自动加 -copy 后缀并查重（-copy2、-copy3…）
+ * @param {string} id 被复制的物模型 ID
+ * @returns {Promise<{id:string, code:string, name:string}>}
+ */
+export function copyThingModel(id) {
+  return request({
+    url: '/thingModel/copyThingModel',
+    method: 'post',
+    data: { id },
   })
 }
 
@@ -122,7 +154,6 @@ export function createThingModel(data) {
  * @param {string} [data.version]
  * @param {string} [data.description]
  * @param {number} [data.status] 0/1，省略 = 不改
- * @param {string[]} [data.deviceIds] 省略 = 不改绑定；[] = 全部解绑；非空 = 以此为准
  */
 export function updateThingModel(data) {
   return request({
@@ -133,7 +164,7 @@ export function updateThingModel(data) {
 }
 
 /**
- * 删除物模型（被设备绑定或属性被点位绑定时会被拒绝）
+ * 删除物模型（属性仍被点位绑定时会被拒绝）
  * @param {string} id
  */
 export function deleteThingModel(id) {
@@ -173,6 +204,7 @@ export function listThingModelProperties(modelId) {
  * @param {Object} params
  * @param {number} params.page
  * @param {number} params.size
+ * @param {string} [params.keyword] 同时模糊匹配属性标识符与名称
  * @returns {Promise<{page:number,size:number,total:number,records:Array,maxSortOrder:number}>}
  */
 export function pageThingModelProperties(modelId, params = {}) {
@@ -183,6 +215,7 @@ export function pageThingModelProperties(modelId, params = {}) {
       modelId,
       page: params.page,
       size: params.size,
+      keyword: params.keyword || undefined,
     },
   })
 }
@@ -191,7 +224,7 @@ export function pageThingModelProperties(modelId, params = {}) {
  * 新增物模型属性
  * @param {Object} data
  * @param {string} data.modelId
- * @param {string} data.identifier 属性标识符（字母开头，模型内唯一，创建后不可改）
+ * @param {string} data.identifier 属性标识符（字母开头，模型内唯一）
  * @param {string} data.name
  * @param {string} data.kind bool/int/uint/float/string/time
  * @param {string} data.accessMode R/W/RW
@@ -209,7 +242,7 @@ export function createThingModelProperty(data) {
 }
 
 /**
- * 修改物模型属性（identifier 创建后不可改）
+ * 修改物模型属性（identifier 可改名，模型内仍须唯一）
  * @param {Object} data
  * @param {string} data.id
  * @param {string} [data.identifier] 省略或与原值一致

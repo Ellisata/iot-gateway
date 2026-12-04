@@ -323,6 +323,15 @@ PLC 地址解析、区间规划、TCP/RTU 客户端、驱动），不导入任�
   四个插件照常 `driver.RangeSig(addrs)` 算缓存键，缓存条目上限也用它
   （OPC UA / 两个 CIP 插件没有区间规划这一步，不用它）。别把它和「复用内置协议实现」混为一谈
   —— 前者是必须的、仍然存在的依赖，后者已经不存在。
+- **点位级 `ByteOrderLayout` 是可选能力**：驱动若实现，读（`DeviceAddress`）与写
+  （`WriteRequest`）必须使用同一份布局；空串表示跟随设备级 `byteOrder` / `wordOrder`。
+  该能力**不通过线协议协商**，宿主在
+  [`service/deviceAddressService.go`](../backend/service/deviceAddressService.go) 的
+  `layoutCapableScopes` 里登记协议 scope（当前 `modbus`、`fins`），名单外的协议保存
+  非空布局会被直接拒绝。排列表的唯一真源在
+  [`internal/layout`](https://github.com/Ellisata/iot-gateway-drivers/tree/main/internal/layout)，
+  网关侧校验与前端下拉是两份必须同步的副本；协议自己的例外（如 FINS 字符串/bool/8 位
+  不适用）由该能力表按值宽度表达。
 - **目录名与包名可以不一致，这是刻意的。** 每个插件是 `driversrc/<名字>/main.go`
   加一个实现子包；搬迁时只改 import、不动 `package` 子句，让每个文件的 diff 只剩
   logger 与 import，所以会出现 `driversrc/mitsubishi/mitsubishidrv/` 里是
@@ -755,8 +764,9 @@ raw, err := dt.Encode(val, parseByteOrder(cfg.ByteOrder))
 | Omron.FINS.* | 0x0102 | CIO / WR / HR / DM，支持位写入 |
 | Omron.CIP | 0x4D | Write Service for Variables |
 | Rockwell.CIP | 0x4D | Write Tag；STRING 暂不支持 |
+| OPC.UA | Write（Value 属性） | 只写 Variable 的 Value；按点位内部类型编码为对应 Variant；只读/无权限返回 NotWritable；Method 调用与数组暂不支持 |
 
-OPC UA、ABB RWS、DL/T 645 目前只读。各插件对 STRING 等动态长度类型的写支持
+ABB RWS、DL/T 645 目前只读。各插件对 STRING 等动态长度类型的写支持
 以该插件 CHANGELOG 为准（多数尚未实现编码）。
 
 网关侧还有独立的三层开关：`control.enabled`（出厂 false）、协议 `Writable`、
@@ -909,6 +919,43 @@ func (d *yourDriver) MatchConnection(protocolJSON string) bool
 违反约定的症状很隐蔽：占用提示**永远不出现**，且没有任何日志或报错 ——
 `ExtractSerialPort` 取不到值只会返回空串。因此它由 `driver.SerialPortField`
 与各插件的表单契约测试（见 §2.1 的 `FormJSON` 一行）共同钉住。
+
+#### 同一进程内多台设备必须共享一个串口句柄
+
+网关给每台设备各 `Connect` 一次，插件为每个会话构造一个驱动实例。同一条 RS-485 上
+挂多台从站（Modbus 的常见用法）或多块电表时，这些会话在**同一个插件进程**里各开一个
+句柄会同时踩三个坑：
+
+- 同一个 tty 出现两个读端，内核把每个字节只交给其中一个 fd：A 的应答被 B 读走，
+  A 超时或收到残缺帧（日志里的「已收 7/9 字节」）；
+- 非阻塞 fd + select 让两个读端同时被唤醒，竞争失败的一方拿到 EAGAIN
+  （`resource temporarily unavailable`），被判为链路断开；
+- Linux 的 termios 是 tty 级状态，任一方 `Close` 恢复打开前的备份会改写另一个句柄
+  所在端口的工作模式，双方交替"连接已关闭 / 已连接"。
+
+正确做法是使用 SDK 的 **`driversdk/serialbus`**：按 `driver.CanonicalSerialPort`
+归一后的端口名与串口参数 `Acquire` 一个共享句柄，`Handle.Lock` 就是总线锁（一次
+「发送 → 读应答」全程持有），最后一个 `Release` 才真正关闭端口。同端口参数不同会
+明确报配置错误，而不是再开一个句柄。参考实现：`modbus/modbusdrv/clientRtu.go`
+（共享 `RTUClientHandler`，事务内按会话切 `SlaveId`）、`dlt645` / `fins` /
+`mitsubishi`（共享裸串口）。
+
+三条纪律：
+
+- **超时不判死句柄**。读超时只说明这次没有应答（设备离线、站号写错），真正的
+  链路 I/O 错误才 `MarkBroken`；否则一台设备掉线会把整条总线拖进反复重连。
+- **不要用 `serial.Port` 自己建全局 map**。引用计数、关闭顺序（先关旧 fd 再 open，
+  否则新句柄备份到的是会被旧 `Close` 覆盖的 termios）、参数冲突判定都在
+  `serialbus` 里，自己抄一份必然分叉。
+- **跨插件进程共用端口走网关代理，不走 `serialbus`**。注册表是进程级的：
+  `DLT645.Serial` 与 `Modbus.RTU` 配到同一个物理口是两个进程，句柄无法在进程间
+  共享。终局方案是**网关串口代理**：插件在 `Meta` 里声明 `SerialProxy: true`，
+  驱动实现 `driver.SerialTransportProvider`（`SetSerialTransport` 收到一个
+  `driver.SerialTransportOpener`，返回 `io.ReadWriteCloser`）；网关判定同端口上的
+  协议全部可代理后，自己持有唯一 fd，插件经 `serial.*` 反向 RPC 收发字节，Lock/Unlock
+  由 `serialproxy.Conn` 转发到网关的跨进程总线锁。**没声明能力的插件不会被拉进代理**：
+  只要端口上有一个协议不支持，网关保持全部直连并 WARN（此时仍会互相干扰，应分口或
+  用 DTU）。协议声明了 `SerialProxy` 却没有实现 provider 时，插件启动即失败。
 
 ---
 

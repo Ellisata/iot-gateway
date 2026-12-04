@@ -8,15 +8,15 @@ import (
 	"testing"
 )
 
-func TestMigration037SeedsIoTDBTreeForm(t *testing.T) {
+func TestMigration039SeedsIoTDBTreeForm(t *testing.T) {
 	db := newTestDB(t)
 	var applied int64
 	if err := db.Raw("SELECT COUNT(*) FROM schema_migrations WHERE version = ?",
-		"037_add_iotdb_tree_push_channel_form.sql").Scan(&applied).Error; err != nil {
+		"039_add_iotdb_tree_push_channel_form.sql").Scan(&applied).Error; err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
 	if applied != 1 {
-		t.Fatalf("037 未登记到 schema_migrations，实际 %d 条", applied)
+		t.Fatalf("039 未登记到 schema_migrations，实际 %d 条", applied)
 	}
 
 	var raw string
@@ -54,7 +54,7 @@ func TestMigration037SeedsIoTDBTreeForm(t *testing.T) {
 		}
 	}
 
-	content, err := migrationsFS.ReadFile("migrations/037_add_iotdb_tree_push_channel_form.sql")
+	content, err := migrationsFS.ReadFile("migrations/039_add_iotdb_tree_push_channel_form.sql")
 	if err != nil {
 		t.Fatalf("read migration: %v", err)
 	}

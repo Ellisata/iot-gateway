@@ -107,6 +107,41 @@
   color: var(--ink-3);
 }
 
+/* 工作区页头（设备点位 / 采集组 / 实时监控三张页签共用）：
+   返回链接与分类标签同一排，标题与说明同一排 —— 说明是长句，放不下时
+   整段换到标题下方，而不是逐字挤在半空。 */
+.iot-head-main {
+  min-width: 0;
+}
+
+.iot-head-top {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+
+/* 两个元素各自带纵向留白，同排时由 .iot-head-top 统一控制间距 */
+.iot-head-top .iot-back,
+.iot-head-top .iot-eyebrow {
+  margin: 0;
+}
+
+.iot-title-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.iot-head-sub {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.6;
+  color: var(--ink-3);
+  letter-spacing: normal;
+}
+
 .iot-head-aside {
   display: flex;
   align-items: center;
@@ -383,6 +418,31 @@
   to {
     background-color: transparent;
   }
+}
+
+/* 长值（十六进制串、字符串等不可断行的内容）单行省略：
+   折行会把行高顶开、把同一行的质量码挤出去；直接溢出又会被单元格裁掉。
+   完整值由调用方包 tooltip 展示，两页共用这一份。 */
+.iot-value-clip {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  /* 实时页的值列右对齐：省略号必须由值自身产生，否则对齐会把开头裁掉 */
+  text-align: left;
+  vertical-align: bottom;
+}
+
+/* 长值 tooltip 的内容容器：按字符换行，超长时自身滚动，避免浮层撑出屏幕 */
+.iot-value-tooltip-content {
+  max-width: 420px;
+  max-height: 320px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  line-height: 1.5;
 }
 
 /* ID：等宽字体压低存在感，复制按钮常驻但低对比，悬停整行才完全显形 */
@@ -803,10 +863,38 @@
   padding: 20px 24px 8px;
 }
 
-/* 通道弹窗内嵌映射编辑器，内容较长时让 body 自己滚动 */
-.channel-dialog .el-dialog__body {
-  max-height: 72vh;
+/* 通道弹窗：与点位 / 触发规则 / 物模型表单同一套版式 —— 页头渐变、
+   正文用画布色托起白色分区卡片、内容长时 body 自滚。内嵌映射编辑器，
+   正文高度必须由纵向 flex 收住，不能写死 max-height 把页脚顶出视口。 */
+.iot-dialog.channel-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(92vh - 24px);
+  margin-top: 6vh;
+}
+
+.iot-dialog.channel-dialog .el-dialog__header,
+.iot-dialog.channel-dialog .el-dialog__footer {
+  flex: none;
+}
+
+.iot-dialog.channel-dialog .el-dialog__header {
+  padding: 22px 26px 18px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcfe 100%);
+}
+
+.iot-dialog.channel-dialog .el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 18px 24px 24px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--canvas);
+}
+
+.iot-dialog.channel-dialog .el-dialog__footer {
+  padding: 14px 24px;
+  background: var(--surface);
 }
 
 /* 点位表单弹窗：页头带说明、正文按卡片分组，背景用画布色把白卡托起来。
@@ -849,6 +937,99 @@
 }
 
 .trigger-rule-dialog .el-dialog__footer {
+  padding: 14px 24px;
+  background: var(--surface);
+}
+
+/* 物模型属性弹窗：与点位表单 / 触发规则同一套版式 —— 页头渐变、
+   正文卡片分组、内容长时 body 自滚。选择器带上 .iot-dialog 是为了压过
+   后面那条通用的 .iot-dialog .el-dialog__footer（否则页脚会多 4px 下边距）。 */
+.iot-dialog.thing-property-dialog {
+  /* 比普通表单高：弹窗向上收一点；用纵向 flex 让页头/页脚固定、
+     正文吃掉剩余高度并自滚 —— 中英文案或不同视口都不会把页脚顶出屏幕 */
+  display: flex;
+  flex-direction: column;
+  max-height: calc(92vh - 24px);
+  margin-top: 8vh;
+}
+
+.iot-dialog.thing-property-dialog .el-dialog__header,
+.iot-dialog.thing-property-dialog .el-dialog__footer {
+  flex: none;
+}
+
+.iot-dialog.thing-property-dialog .el-dialog__header {
+  padding: 22px 26px 18px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcfe 100%);
+}
+
+/* 正文吃掉剩余高度并自滚；只设 flex，不写死 max-height */
+.iot-dialog.thing-property-dialog .el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+
+.iot-dialog.thing-property-dialog .el-dialog__footer {
+  padding: 14px 24px;
+  background: var(--surface);
+}
+
+/* 物模型表单弹窗：与点位 / 触发规则 / 属性表单同一套版式 —— 页头渐变、
+   正文卡片分组、内容长时 body 自滚。选择器带上 .iot-dialog 是为了压过
+   后面那条通用的 .iot-dialog .el-dialog__footer（否则页脚会多 4px 下边距）。 */
+.iot-dialog.thing-model-dialog {
+  /* 纵向 flex 让页头/页脚固定、正文吃掉剩余高度并自滚 ——
+     中英文案或不同视口都不会把页脚顶出屏幕 */
+  display: flex;
+  flex-direction: column;
+  max-height: calc(92vh - 24px);
+  margin-top: 8vh;
+}
+
+.iot-dialog.thing-model-dialog .el-dialog__header,
+.iot-dialog.thing-model-dialog .el-dialog__footer {
+  flex: none;
+}
+
+.iot-dialog.thing-model-dialog .el-dialog__header {
+  padding: 22px 26px 18px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcfe 100%);
+}
+
+/* 正文吃掉剩余高度并自滚；只设 flex，不写死 max-height */
+.iot-dialog.thing-model-dialog .el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+
+.iot-dialog.thing-model-dialog .el-dialog__footer {
+  padding: 14px 24px;
+  background: var(--surface);
+}
+
+/* 点位选择弹窗：页头渐变、页脚白面，正文改用画布色，把两侧白卡托起来 */
+.point-picker-dialog .el-dialog__header {
+  padding: 22px 26px 18px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcfe 100%);
+}
+
+.point-picker-dialog .el-dialog__body {
+  max-height: calc(85vh - 230px);
+  padding: 20px 24px 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--canvas);
+}
+
+.point-picker-dialog .el-dialog__footer {
   padding: 14px 24px;
   background: var(--surface);
 }

@@ -40,7 +40,7 @@ func TestSeriesPathIsSafeAndStable(t *testing.T) {
 }
 
 func TestInsertBuilderEncodesTimestampsAndDeduplicates(t *testing.T) {
-	builder := newInsertBuilder("root.iot")
+	builder := newInsertBuilder("root.gateway", time.Local)
 	collectedAt := "2026-11-19 10:11:12.345"
 	builder.Append(push.PushBatch{
 		DeviceID:    "dev-01",
@@ -83,6 +83,7 @@ func TestRowMeasurementsPreserveValueFamiliesAndMetadata(t *testing.T) {
 		{name: "boolean", value: "true", kind: driver.KindBool, wantField: "value_bool", wantType: client.BOOLEAN, wantKind: driver.KindBool},
 		{name: "integer", value: "-12", kind: driver.KindInt, wantField: "value_int", wantType: client.INT64, wantKind: driver.KindInt},
 		{name: "unsigned", value: "42", kind: driver.KindUInt, wantField: "value_int", wantType: client.INT64, wantKind: driver.KindUInt},
+		{name: "unsigned overflow keeps text and kind", value: "18446744073709551615", kind: driver.KindUInt, wantField: "value_str", wantType: client.TEXT, wantKind: driver.KindUInt},
 		{name: "float", value: "1.25", kind: driver.KindFloat, wantField: "value_float", wantType: client.DOUBLE, wantKind: driver.KindFloat},
 		{name: "text", value: "a'b", kind: driver.KindString, wantField: "value_str", wantType: client.TEXT, wantKind: driver.KindString},
 		{name: "bad number falls back to text", value: "bad", kind: driver.KindInt, wantField: "value_str", wantType: client.TEXT, wantKind: driver.KindString},
@@ -105,6 +106,44 @@ func TestRowMeasurementsPreserveValueFamiliesAndMetadata(t *testing.T) {
 	fields := rowMeasurements(iotdbRow{Kind: driver.KindString})
 	if len(fields) != 5 {
 		t.Fatalf("empty value should omit the value series, got %d fields", len(fields))
+	}
+}
+
+func TestInsertBuilderRejectsCrossBatchDuplicateWithoutMutation(t *testing.T) {
+	builder := newInsertBuilder("root.gateway", time.Local)
+	first := push.PushBatch{
+		DeviceID:    "device-1",
+		CollectedAt: "2026-11-19 10:11:12.345",
+		Records:     []collector.CollectedRecord{testRecord("first", driver.KindString)},
+	}
+	if !builder.Append(first) {
+		t.Fatal("first batch was rejected")
+	}
+	before := builder.Payload()
+	conflicting := first
+	conflicting.Records = []collector.CollectedRecord{testRecord("second", driver.KindString)}
+	if builder.Append(conflicting) {
+		t.Fatal("a second batch with the same path and timestamp should be retried after flush")
+	}
+	if builder.Rows() != 1 || builder.Payload() != before {
+		t.Fatalf("rejected batch mutated the builder: rows=%d", builder.Rows())
+	}
+}
+
+func TestInsertBuilderUsesConfiguredTimeZone(t *testing.T) {
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	builder := newInsertBuilder("root.gateway", location)
+	builder.Append(push.PushBatch{
+		DeviceID:    "device-1",
+		CollectedAt: "2026-11-19 10:11:12.345",
+		Records:     []collector.CollectedRecord{testRecord("1", driver.KindInt)},
+	})
+	want := time.Date(2026, time.November, 19, 10, 11, 12, 345000000, location).UnixMilli()
+	if builder.rows[0].Timestamp != want {
+		t.Fatalf("timestamp = %d, want %d", builder.rows[0].Timestamp, want)
 	}
 }
 

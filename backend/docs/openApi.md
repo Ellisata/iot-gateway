@@ -33,6 +33,10 @@
 | v1.18 | 2026-11-15 | 新增：采集组列表（4.16.2）—— 返回网关各设备的采集组 ID/编码/名称，供管理平台的推送通道「采集组订阅」下拉框使用（`config.groupIds` 是网关本地主键） | - |
 | v1.19 | 2026-11-15 | 新增：出站映射预览（4.16.8）—— 用固定样例批次试编码 mapping-json / script，供管理平台可视化映射编辑器即时预览。只编码，不发送、不落库 | - |
 | v1.20 | 2026-11-16 | 新增：推送通道运行状态（4.22）—— 推送引擎内存快照，含连接状态、队列/补发深度、发布/写出计数、最近成功与错误，供管理平台按网关聚合监控。只读，不触达下游；重启清零 | - |
+| v1.21 | 2026-11-21 | 点位对象新增绑定的物模型属性（`propertyId`/`propertyIdentifier`/`propertyName`/`propertyModelId`/`propertyModelName`，4.4 与 4.5 同时生效）；未绑定属性时各项为空串 | - |
+| v1.22 | 2026-11-21 | 4.3 批量点位标签同步补齐上述五个物模型属性字段，三个只读点位接口口径一致 | - |
+| v1.23 | 2026-11-25 | 物模型属性的 `kind` 改为可选、仅作语义说明：不再参与点位绑定校验，绑定后也可修改；被点位绑定后仅 `accessMode` 仍锁定（`41018`） | - |
+| v1.24 | 2026-11-27 | 新增：推送通道最近推送报文（4.23）—— 推送引擎内存环形缓冲，每通道最近 100 条、载荷最多 2 KiB 预览，供管理平台通道监控查看。只读，不触达下游；重启 / 热加载后清空 | - |
 
 ## 兼容性承诺
 
@@ -286,6 +290,11 @@ Content-Type: application/json
 | deviceId | string | 所属设备 ID |
 | deviceName | string | 所属设备名称；设备已被删除时为空串 `""` |
 | label | string | 点位标签（地址名称的中文说明，如"温度"、"电流"） |
+| propertyId | string | 绑定的物模型属性 ID；**未绑定为空串** |
+| propertyIdentifier | string | 属性标识（如 `temperature`）；未绑定为空串 |
+| propertyName | string | 属性显示名；未绑定为空串 |
+| propertyModelId | string | 属性所属物模型 ID；未绑定为空串 |
+| propertyModelName | string | 属性所属物模型名称；未绑定为空串 |
 
 > 说明：
 > - 返回顺序与传入 `addressIds` 顺序一致；
@@ -306,8 +315,16 @@ curl -X POST -H "X-Api-Key: your-app-key" -H "Content-Type: application/json" \
   "msg": "success",
   "isSuccess": true,
   "data": [
-    { "id": "f6e5d4c3b2a1", "deviceId": "a1b2c3d4e5f6", "deviceName": "1号PLC", "label": "炉膛温度" },
-    { "id": "0e9d8c7b6a5f", "deviceId": "a1b2c3d4e5f6", "deviceName": "1号PLC", "label": "主轴电流" }
+    {
+      "id": "f6e5d4c3b2a1", "deviceId": "a1b2c3d4e5f6", "deviceName": "1号PLC", "label": "炉膛温度",
+      "propertyId": "9b1c2d3e4f5a", "propertyIdentifier": "temperature", "propertyName": "炉膛温度",
+      "propertyModelId": "7a8b9c0d1e2f", "propertyModelName": "温湿度传感器"
+    },
+    {
+      "id": "0e9d8c7b6a5f", "deviceId": "a1b2c3d4e5f6", "deviceName": "1号PLC", "label": "主轴电流",
+      "propertyId": "", "propertyIdentifier": "", "propertyName": "",
+      "propertyModelId": "", "propertyModelName": ""
+    }
   ],
   "serverTime": "2026-09-07 10:35:00"
 }
@@ -338,6 +355,11 @@ GET /openApi/deviceAddress/page
 | deviceId | string | 所属设备 ID |
 | name | string | 地址名称 |
 | label | string | 名称的中文说明（如"温度"、"电流"） |
+| propertyId | string | 绑定的物模型属性 ID；**未绑定为空串** |
+| propertyIdentifier | string | 属性标识（如 `temperature`）；未绑定为空串 |
+| propertyName | string | 属性显示名（如"炉膛温度"）；未绑定为空串 |
+| propertyModelId | string | 属性所属物模型 ID；未绑定为空串 |
+| propertyModelName | string | 属性所属物模型名称（如"温湿度传感器"）；未绑定为空串。属性标识只在模型内唯一，跨模型同名时靠它区分 |
 | commonDataType | string | 通用数据类型名（与管理端展示一致） |
 | dataType | string | 协议内部数据类型名（如 `modbus.bool`、`s7.int16`），驱动解码用 |
 | rwPermission | string | 读写权限：`R`=只读，`W`=只写，`RW`=读写 |
@@ -369,6 +391,11 @@ curl -H "X-Api-Key: your-app-key" \
         "deviceId": "a1b2c3d4e5f6",
         "name": "D100/temperature",
         "label": "炉膛温度",
+        "propertyId": "9b1c2d3e4f5a",
+        "propertyIdentifier": "temperature",
+        "propertyName": "炉膛温度",
+        "propertyModelId": "7a8b9c0d1e2f",
+        "propertyModelName": "温湿度传感器",
         "commonDataType": "float32",
         "dataType": "modbus.float32",
         "rwPermission": "R",
@@ -419,6 +446,11 @@ GET /openApi/device/sync
 | addresses[].deviceId | string | 所属设备 ID |
 | addresses[].name | string | 地址名称（设备地址写法，如 `%MW100`） |
 | addresses[].label | string | 名称的中文说明（如"温度"、"电流"） |
+| addresses[].propertyId | string | 绑定的物模型属性 ID；**未绑定为空串** |
+| addresses[].propertyIdentifier | string | 属性标识（如 `temperature`）；未绑定为空串 |
+| addresses[].propertyName | string | 属性显示名；未绑定为空串 |
+| addresses[].propertyModelId | string | 属性所属物模型 ID；未绑定为空串 |
+| addresses[].propertyModelName | string | 属性所属物模型名称；未绑定为空串 |
 | addresses[].commonDataType | string | 通用数据类型名 |
 | addresses[].dataType | string | 协议内部数据类型名（如 `modbus.float32`） |
 | addresses[].rwPermission | string | `R` / `W` / `RW` |
@@ -1133,16 +1165,16 @@ Content-Type: application/json
 | 字段 | 必填 | 说明 |
 | ---- | ---- | ---- |
 | `models` | 是 | 1~100 条模型 |
-| `models[].code` | 是 | 模型标识（字母开头，仅字母数字下划线短横线，≤64）。**自然键，创建后不可改** |
+| `models[].code` | 是 | 模型标识（字母开头，仅字母数字下划线短横线，≤64）。**自然键**：本接口按它定位模型，改名等同于新建（旧模型保留）；改名请在控制台物模型编辑里做 |
 | `models[].name` | 是 | 模型显示名（≤100 字符，全局唯一） |
 | `models[].category` | 否 | 分类 code：内置 `sensor` / `meter` / `actuator` / `robot` / `plc` / `other`，或管理平台维护的自定义 code（小写字母开头，可含小写字母、数字、`_`、`-`，≤32）；省略 = 保持原值（新建时为未分类），显式 `""` = 未分类 |
 | `models[].version` | 否 | ≤32 字符；省略 = 保持原值（新建时 `1.0.0`） |
 | `models[].description` | 否 | ≤500 字符；省略 = 保持原值 |
 | `models[].status` | 否 | `1` 启用 / `0` 停用；省略 = 保持原值（新建时 `1`） |
 | `models[].properties` | 否 | 该模型下要同步的属性，最多 200 条；省略或空数组表示**不改动**该模型的属性 |
-| `models[].properties[].identifier` | 是 | 属性标识符（字母开头，仅字母数字下划线，≤64）。**模型内自然键，创建后不可改** |
+| `models[].properties[].identifier` | 是 | 属性标识符（字母开头，仅字母数字下划线，≤64）。**模型内自然键**：本接口按它定位属性，改名等同于新建（旧属性保留）；改名请在控制台属性编辑里做 |
 | `models[].properties[].name` | 是 | 属性显示名（≤100 字符） |
-| `models[].properties[].kind` | 新建必填 | `bool` / `int` / `uint` / `float` / `string` / `time`；更新时省略 = 保持原值 |
+| `models[].properties[].kind` | 否 | 仅作语义说明，不参与点位绑定校验：`bool` / `int` / `uint` / `float` / `string` / `time`；新建省略 = 未指定，更新省略 = 保持原值 |
 | `models[].properties[].accessMode` | 新建必填 | `R` / `W` / `RW`；更新时省略 = 保持原值 |
 | `models[].properties[].unit` | 否 | ≤32 字符；省略 = 保持原值 |
 | `models[].properties[].description` | 否 | ≤500 字符；省略 = 保持原值 |
@@ -1152,12 +1184,12 @@ Content-Type: application/json
 **语义说明**
 
 - **可选字段**：省略表示“不改动”；显式传空串表示清空（`category` 空串即未分类）。
-  `kind` / `accessMode` 更新时显式传空串属于非法值。
+  `kind` 显式传空串 = 未指定；`accessMode` 更新时显式传空串属于非法值。
 - **事务边界是模型**：同一模型的元数据与全部属性在一个事务里提交；任一属性失败会回滚该模型
   （包括元数据），其它模型不受影响 —— 因此一批请求可能部分成功。
 - **不删除**：请求中未出现的属性保持原样；本接口没有删除模型或属性的能力。
-- **已绑定属性**：属性一旦被点位（`device_address.property_id`）绑定，`kind` / `accessMode`
-  的实际变更会被拒绝（`41018`），需先在管理端解除绑定。
+- **已绑定属性**：属性一旦被点位（`device_address.property_id`）绑定，`accessMode`
+  的实际变更会被拒绝（`41018`），需先在管理端解除绑定；`kind` 只是说明，随时可改。
 - **批次内重复**：同一批次重复出现同一 `code` 时，首次出现者生效，后续条目失败；
   同一模型内重复出现同一 `identifier` 时，整个模型失败。
 - **名称唯一**：模型名称全局唯一，与其它模型撞名时该模型失败（`41001`）。
@@ -1837,7 +1869,7 @@ GET /openApi/pushChannel/status
 | ---- | ---- | ---- |
 | `id` | string | 通道主键 |
 | `name` | string | 通道名 |
-| `type` | string | 通道类型（mqtt / http / kafka / tdengine-v3 / influxdb-v3 / iotdb-tree / opcua …） |
+| `type` | string | 通道类型（mqtt / http / kafka / tdengine-v3 / influxdb-v3 / opcua …） |
 | `running` | bool | 引擎中的运行实例是否已启动 |
 | `connected` | bool | 下游连接是否正常（语义随通道实现：MQTT 表示已连上 broker） |
 | `broker` | string | 连接目标（MQTT broker 地址等） |
@@ -1854,6 +1886,49 @@ GET /openApi/pushChannel/status
 
 - `running=true, connected=false` 通常表示下游不可达，网关会持续重连；
 - 通道在网关被停用或配置无效时**不会出现在数组中**，调用方应将其显示为「未运行」；
+- 旧版网关没有该接口，会返回 404，调用方应提示升级网关。
+
+### 4.23 推送通道最近推送报文（管理平台通道监控）
+
+> 只读。返回推送引擎的**内存环形缓冲**：每个通道最多保留最近 100 条推送记录，
+> 载荷只保留 2 KiB 预览，记录随网关重启 / 热加载清空。不读时序库、不触达下游系统。
+> 载荷可能包含采集数据；本接口与 4.22 一样只应开放给受信管理平台。
+
+```
+GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
+```
+
+| 参数 | 类型 | 必填 | 说明 |
+| ---- | ---- | ---- | ---- |
+| `channelId` | string | 是 | 通道主键，取 4.22 `/openApi/pushChannel/status` 返回的 `id` |
+| `limit` | int | 否 | 返回条数上限（1~100）；省略 = 返回全部缓冲记录 |
+
+`data` 为对象：
+
+| 字段 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| `active` | bool | 通道当前是否在推送引擎里；`false` 表示未启用或正在热加载 |
+| `messages` | array | 最近推送记录（新→旧），无记录时为 `[]` |
+
+`messages[]` 每项字段：
+
+| 字段 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| `seq` | uint | 单调递增序号，供前端做稳定列表 key |
+| `time` | string | 下发结束时间（毫秒精度，如 `2026-11-27 10:00:00.123`） |
+| `target` | string | 目标描述（MQTT 主题、HTTP URL、库名 / measurement 等） |
+| `deviceCode` | string | 消息类通道的设备编码；时序库聚合写入可能为空 |
+| `groupCode` | string | 采集组编码；未分组或非消息类为空 |
+| `records` | int | 本次下发的记录数（时序库=写入行数，OPC UA=更新点位数） |
+| `statusCode` | int | HTTP 状态码；无此概念的后端恒为 `0` |
+| `durationMs` | int | 本次下发耗时（毫秒） |
+| `size` | int | 原始载荷字节数（`payload` 只是预览） |
+| `payload` | string | 载荷预览，最多 2 KiB；OPC UA 为点位=值预览 |
+| `truncated` | bool | `payload` 是否被截断 |
+| `error` | string | 失败原因（空=成功） |
+| `fromDrain` | bool | 是否来自断网缓存补发 |
+
+- 通道不在引擎里时返回 `active=false` 与 `messages=[]`，**不返回 404**，调用方应显示「未运行」；
 - 旧版网关没有该接口，会返回 404，调用方应提示升级网关。
 
 ## 5. 错误码总表
@@ -1892,7 +1967,7 @@ GET /openApi/pushChannel/status
 | `41007` | 200 | 物模型标识不合法（逐条） | 字母开头，仅字母数字下划线短横线，≤64 |
 | `41008` | 200 | 属性标识符不合法（逐条） | 字母开头，仅字母数字下划线，≤64 |
 | `41010` | 200 | 物模型分类格式不合法（逐条） | 空串，或小写字母开头、仅含小写字母/数字/`_`/`-`、≤32 位的 code（内置 `sensor/meter/actuator/robot/plc/other` 同样合法） |
-| `41018` | 200 | 属性已被点位绑定，不能修改数据类型或读写模式（逐条） | 先在管理端解除点位绑定，再修改 `kind`/`accessMode` |
+| `41018` | 200 | 属性已被点位绑定，不能修改读写模式（逐条） | 先在管理端解除点位绑定，再修改 `accessMode`（`kind` 仅作说明，不受限） |
 | `90001` | 200 | 插件功能未启用 | 联系管理员开启 `plugin.enabled` |
 | `90002` | 200 | 未接收到插件文件 | 检查 multipart 字段名是否为 `files` |
 | `90003` | 200 | 单次上传的插件文件数量超限 | 按 `maxBatch` 分批上传 |

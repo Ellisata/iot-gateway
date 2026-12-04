@@ -6,13 +6,17 @@
 <template>
   <div class="iot-page">
     <header class="iot-head iot-enter">
-      <div>
-        <p class="iot-eyebrow">
-          <span class="iot-eyebrow-dot" aria-hidden="true" />
-          {{ t('menu.systemSettings') }}
-        </p>
-        <h1 class="iot-title">{{ t('runtimeConfig.title') }}</h1>
-        <p class="iot-sub">{{ t('runtimeConfig.subtitle') }}</p>
+      <div class="iot-head-main">
+        <div class="iot-head-top">
+          <p class="iot-eyebrow">
+            <span class="iot-eyebrow-dot" aria-hidden="true" />
+            {{ t('menu.systemSettings') }}
+          </p>
+        </div>
+        <div class="iot-title-row">
+          <h1 class="iot-title">{{ t('runtimeConfig.title') }}</h1>
+          <span class="iot-head-sub">{{ t('runtimeConfig.subtitle') }}</span>
+        </div>
       </div>
       <div class="iot-head-aside">
         <div class="iot-stat">
@@ -137,6 +141,7 @@ import {
 import { useI18n } from 'vue-i18n'
 
 import { listSystemConfig, updateSystemConfig, resetSystemConfig } from '@/api/modules/systemConfig'
+import { applyRuntimeFlags } from '@/composables/useRuntimeFlags'
 
 const { t } = useI18n()
 
@@ -232,6 +237,8 @@ async function fetchConfig() {
   try {
     const res = await listSystemConfig()
     groups.value = res?.groups ?? []
+    // 界面类开关（如物模型菜单）需要让侧栏立即跟随，不必等整页刷新。
+    applyRuntimeFlags(groups.value)
   } catch (err) {
     console.error('获取运行开关失败', err)
     // 拦截器已经弹过错误提示

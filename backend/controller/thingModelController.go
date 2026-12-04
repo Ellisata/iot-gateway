@@ -38,6 +38,22 @@ func (ctr *ThingModelController) CreateThingModel(c *gin.Context) {
 	c.JSON(200, response.Success(nil))
 }
 
+// CopyThingModel 复制物模型为新的空模型（只复制基础信息，不复制属性）
+func (ctr *ThingModelController) CopyThingModel(c *gin.Context) {
+	ctx := c.Request.Context()
+	var req dto.CopyThingModelDTO
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+	data, err := ctr.thingModelService.CopyThingModel(ctx, req.ID)
+	if err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+	c.JSON(200, response.Success(data))
+}
+
 // UpdateThingModel 更新物模型
 func (ctr *ThingModelController) UpdateThingModel(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -112,32 +128,53 @@ func (ctr *ThingModelController) ListThingModelProperties(c *gin.Context) {
 	c.JSON(200, response.Success(data))
 }
 
-// ListThingModelDeviceOptions 物模型表单的设备候选（keyword 远程搜索）
-func (ctr *ThingModelController) ListThingModelDeviceOptions(c *gin.Context) {
-	ctx := c.Request.Context()
-	data, err := ctr.thingModelService.ListThingModelDeviceOptions(ctx, c.Query("modelId"), c.Query("keyword"))
-	if err != nil {
-		c.JSON(200, appError.HandleErrorCtx(ctx, err))
-		return
-	}
-	c.JSON(200, response.Success(data))
-}
-
-// ListThingModelDevices 列出绑定到某模型的设备（列表页「设备数」抽屉）
-func (ctr *ThingModelController) ListThingModelDevices(c *gin.Context) {
-	ctx := c.Request.Context()
-	data, err := ctr.thingModelService.ListThingModelDevices(ctx, c.Query("modelId"))
-	if err != nil {
-		c.JSON(200, appError.HandleErrorCtx(ctx, err))
-		return
-	}
-	c.JSON(200, response.Success(data))
-}
-
-// ListThingModelPointOptions 属性表单的点位候选（限该模型下的设备）
+// ListThingModelPointOptions 属性表单的点位候选（任意设备的点位）
 func (ctr *ThingModelController) ListThingModelPointOptions(c *gin.Context) {
 	ctx := c.Request.Context()
-	data, err := ctr.thingModelService.ListThingModelPointOptions(ctx, c.Query("modelId"))
+	data, err := ctr.thingModelService.ListThingModelPointOptions(ctx)
+	if err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+	c.JSON(200, response.Success(data))
+}
+
+// PageThingModelPointDevices 属性绑定点位时的设备候选（分页 + 关键词）
+func (ctr *ThingModelController) PageThingModelPointDevices(c *gin.Context) {
+	ctx := c.Request.Context()
+	var req dto.PageThingModelPointDeviceDTO
+	if err := c.ShouldBindQuery(&req); err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+	data, err := ctr.thingModelService.PageThingModelPointDevices(ctx, &req)
+	if err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+	c.JSON(200, response.Success(data))
+}
+
+// PageThingModelPointOptions 属性绑定点位时的点位候选（按设备分页 + 关键词）
+func (ctr *ThingModelController) PageThingModelPointOptions(c *gin.Context) {
+	ctx := c.Request.Context()
+	var req dto.PageThingModelPointOptionDTO
+	if err := c.ShouldBindQuery(&req); err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+	data, err := ctr.thingModelService.PageThingModelPointOptions(ctx, &req)
+	if err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+	c.JSON(200, response.Success(data))
+}
+
+// ListAllThingModelProperties 跨模型的属性下拉（设备点位绑定属性用）
+func (ctr *ThingModelController) ListAllThingModelProperties(c *gin.Context) {
+	ctx := c.Request.Context()
+	data, err := ctr.thingModelService.ListAllThingModelProperties(ctx)
 	if err != nil {
 		c.JSON(200, appError.HandleErrorCtx(ctx, err))
 		return

@@ -81,12 +81,12 @@ type gatewayTask struct {
 	// addrLabelMap: deviceID -> addressID -> 地址 name 的中文说明（如温度、电流）
 	addrLabelMap map[string]map[string]string
 
-	// modelCodes: deviceID -> 物模型编码（thing_model.code）。只含已绑定且模型存在的设备。
-	// 设备级常量，toRecords 在循环外取一次；未绑定取不到，记录里就是空串。
-	modelCodes map[string]string
+	// addrModelCodes: addressID -> 物模型编码（thing_model.code）。
+	// 点位绑定的属性决定记录里的物模型编码；未绑定或属性/模型缺失时为 ""。
+	// 同一设备的不同点位可以来自不同模型，因此按点位而不是按设备取。
+	addrModelCodes map[string]string
 	// addrPropCodes: addressID -> 物模型属性标识符（thing_model_property.identifier）。
-	// 只含「属性属于该设备所绑模型」的点位（绑定时已校验，这里按设备模型再核一遍，
-	// 防止历史数据/直接改库留下跨模型绑定）。点位 ID 是 UUID，全局唯一，故单层映射即可。
+	// 点位 ID 是 UUID，全局唯一，故单层映射即可。
 	addrPropCodes map[string]string
 
 	// protocols: deviceID -> 协议名称（iot_protocol.name，如 "ModBus.TCP"）。
@@ -114,12 +114,19 @@ type gatewayTask struct {
 	pointValueSink PointValueSink
 	pool           *workerPool.WorkerPool
 
-	// devMuMap: deviceID -> 设备级互斥门。串行化对同一设备驱动的重连与读取。
-	// 独占串行总线驱动（RTU）整轮持锁；线程安全驱动（TCP/S7）仅对重连+单次 Read 加锁，
-	// 避免不同频率分组的并发轮询在驱动上互相干扰（见 pollDevice）。
+	// devMuMap: 互斥键 -> 互斥门。串行化对同一驱动连接的连接/读取。
+	// 键通常是设备 ID；串口独占驱动的设备按**物理端口**聚合（见 serialbus.go），
+	// 同一条 RS-485 总线上的设备共用一把门。独占串行总线驱动（RTU）整轮持锁；
+	// 线程安全驱动（TCP/S7）仅对重连+单次 Read 加锁，避免不同频率分组的并发轮询
+	// 在驱动上互相干扰（见 pollDevice）。
 	// 用 deviceGate 而不是 sync.Mutex：触发规则/控制下发可按超时放弃等待慢采集。
 	devMuMapMu sync.Mutex
 	devMuMap   map[string]*deviceGate
+
+	// lockKeys: deviceID -> 互斥键（devMuMap 的键）。构建期写定、之后只读，
+	// deviceLock 读取它不需要加锁。缺席的设备（测试手工构造的任务、无驱动设备）
+	// 回退为设备 ID，行为与改动前一致。
+	lockKeys map[string]string
 
 	// wg 统计在途轮询任务，Stop 时先排空再关闭驱动，保证无轮询访问已关闭连接。
 	wg sync.WaitGroup
@@ -254,17 +261,27 @@ func (t *gatewayTask) shouldLogReconnect(deviceID string, now time.Time) (n int,
 	return n, true
 }
 
-// deviceLock 返回指定设备的互斥门（懒初始化，供手工构造的 task 直接使用）。
+// deviceLock 返回设备所对应互斥键的门（懒初始化，供手工构造的 task 直接使用）。
+//
+// 键由 lockKeys 决定：串口独占设备按物理端口聚合，同一条总线上的多台设备在这里
+// 拿到**同一把门**（见 serialbus.go）。这对控制下发同样生效 —— 写一台表也要等
+// 同一总线上的其它设备整轮采集结束，否则帧会在半双工线上交错。
 func (t *gatewayTask) deviceLock(deviceID string) *deviceGate {
+	// lockKeys 构建期写定、之后只读（与 drivers/protocols 同一约定），无需加锁。
+	key := t.lockKeys[deviceID]
+	if key == "" {
+		key = deviceID
+	}
+
 	t.devMuMapMu.Lock()
 	defer t.devMuMapMu.Unlock()
 	if t.devMuMap == nil {
 		t.devMuMap = make(map[string]*deviceGate)
 	}
-	g, ok := t.devMuMap[deviceID]
+	g, ok := t.devMuMap[key]
 	if !ok {
 		g = newDeviceGate()
-		t.devMuMap[deviceID] = g
+		t.devMuMap[key] = g
 	}
 	return g
 }
@@ -369,10 +386,14 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 		logger.Warn("collector: no devices with supported protocol driver, collector will idle until a supported device is enabled")
 	}
 
+	// 互斥键：串口独占驱动按物理端口聚合，总线上多台设备共用一把门（见 serialbus.go）。
+	// 构建期算一次，运行时只查表 —— deviceLock 在轮询热路径上，每次都解析 JSON 不可接受。
+	lockKeys := buildLockKeys(devices, drvMap)
+
 	// 物模型编码/属性编码随记录下发（见 CollectedRecord.ThingModelCode）。
-	// 绑定关系（device.model_id / device_address.property_id）已在 checksum 里，
-	// 因此改绑定会触发热加载重建任务；模型编码与属性标识符本身创建后不可修改。
-	modelCodes, propCodes := loadThingModelCodes(db, devices)
+	// 绑定关系（device_address.property_id）与属性标识符都在 checksum 里，因此
+	// 改绑定或改属性标识符都会触发热加载重建任务；模型编码创建后不可修改。
+	propCodes := loadThingModelCodes(db)
 
 	// 采集组：点位绑定组后，组周期是生效周期；组不存在/跨设备/已停用的点位
 	// 不进入采集调度（与实时页的「不采集」判定一致）。
@@ -385,6 +406,7 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 	addrNameMap := make(map[string]map[string]string)             // deviceID -> addressID -> name
 	addrLabelMap := make(map[string]map[string]string)            // deviceID -> addressID -> 中文说明
 	addrPropCodes := make(map[string]string)                      // addressID -> 属性标识符
+	addrModelCodes := make(map[string]string)                     // addressID -> 物模型编码
 	addrGroupIDs := make(map[string]string)                       // addressID -> 采集组 ID
 	addrTransforms := make(map[string]compiledTransform)          // addressID -> 工程量变换
 
@@ -426,10 +448,9 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 			// 绑定的物模型属性是读取能力的硬上界：属性 access_mode 不含 R 时，
 			// 即使点位物理可读（rw_permission=RW）也不采集、不推送。绑定校验允许
 			// 「RW 点位 + W 属性」（点位覆盖属性），业务语义只写，与只写点位同理。
-			// 只在绑定有效（属性属于设备所绑模型）时收紧；悬空/跨模型绑定维持原行为。
+			// 属性可以来自任意模型，与设备没有绑定关系；悬空绑定维持原行为。
 			if addr.PropertyID != "" {
-				if p, ok := propCodes[addr.PropertyID]; ok && p.modelID == dev.ModelID &&
-					!strings.Contains(p.accessMode, "R") {
+				if p, ok := propCodes[addr.PropertyID]; ok && !strings.Contains(p.accessMode, "R") {
 					continue
 				}
 			}
@@ -463,10 +484,11 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 			addrNameMap[dev.ID][addr.ID] = addr.Name
 			addrLabelMap[dev.ID][addr.ID] = addr.Label
 
-			// 属性必须属于设备所绑的物模型才生效（正常写入路径已校验，这里防历史数据/直接改库）。
+			// 点位绑定的属性决定记录里的属性编码与物模型编码；属性可以来自任意模型。
 			if addr.PropertyID != "" {
-				if p, ok := propCodes[addr.PropertyID]; ok && p.modelID == dev.ModelID {
+				if p, ok := propCodes[addr.PropertyID]; ok {
 					addrPropCodes[addr.ID] = p.code
+					addrModelCodes[addr.ID] = p.modelCode
 				}
 			}
 
@@ -481,9 +503,10 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 	task := &gatewayTask{
 		devices:        devices,
 		drivers:        drvMap,
+		lockKeys:       lockKeys,
 		addrNameMap:    addrNameMap,
 		addrLabelMap:   addrLabelMap,
-		modelCodes:     modelCodes,
+		addrModelCodes: addrModelCodes,
 		addrPropCodes:  addrPropCodes,
 		protocols:      devProtocols,
 		groupByID:      groups,
@@ -517,6 +540,11 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 		}
 		task.groups = append(task.groups, group)
 	}
+
+	// 串口分组诊断与代理启用：多台设备共用一个口是合法用法，但"这个口其实在共用"
+	// 必须在采集开始前讲清楚；跨协议共用时，能力允许就切换为网关代理
+	// （见 serialbus.go 的 configureSerialBusSharing）。
+	task.configureSerialBusSharing()
 
 	return task, nil
 }
@@ -806,10 +834,12 @@ func (g *frequencyGroup) clearInflight(deviceID string) {
 }
 
 // pollDevice 单台设备轮询入口（在 workerPool 协程中执行）。
-// 用设备级互斥锁串行化对同一设备驱动的重连与读取，避免不同频率分组的并发轮询互相干扰。
+// 用互斥门串行化对同一驱动连接的连接与读取，避免不同频率分组的并发轮询互相干扰。
+// 门按 deviceLock 解析出的键获取：独占串行总线驱动按**物理端口**聚合，
+// 同一条总线上的多台设备共用一把门（见 serialbus.go）。
 // 锁粒度按驱动底层连接区分：
-//   - 独占串行总线驱动（Modbus RTU）：整轮持锁（重连 + 全部批次读取 + 转换 + 推送），
-//     保证串口上的帧不被交错；
+//   - 独占串行总线驱动（Modbus RTU / DLT645.Serial）：整轮持锁
+//     （重连 + 全部批次读取 + 转换 + 推送），保证总线上的帧不被交错；
 //   - 内部线程安全驱动（Modbus TCP / S7）：仅对「重连 + 单次 Read」加锁，
 //     批量间的转换与推送不持锁——同一设备慢频率分组的大批量轮询不会长时间占用设备锁，
 //     避免拖住快频率分组的实际采集周期。
@@ -1013,8 +1043,6 @@ func (t *gatewayTask) ensureConnected(drv driver.Driver, dev *po.Device) bool {
 func (t *gatewayTask) toRecords(dev *po.Device, addrs []po.DeviceAddress, results []driver.ReadResult) []CollectedRecord {
 	records := make([]CollectedRecord, 0, len(results))
 	protocol := t.protocols[dev.ID]
-	// 物模型编码是设备级常量，提到循环外取一次（toRecords 是热点路径）。
-	modelCode := t.modelCodes[dev.ID]
 	for i, r := range results {
 		name, label := "", ""
 		groupID := ""
@@ -1075,7 +1103,7 @@ func (t *gatewayTask) toRecords(dev *po.Device, addrs []po.DeviceAddress, result
 			Kind:               kind,
 			Protocol:           protocol,
 			Quality:            r.Quality,
-			ThingModelCode:     modelCode,
+			ThingModelCode:     t.addrModelCodes[r.DeviceAddressID],
 			PropertyCode:       t.addrPropCodes[r.DeviceAddressID],
 			GroupID:            groupID,
 			GroupCode:          groupCode,
@@ -1086,70 +1114,47 @@ func (t *gatewayTask) toRecords(dev *po.Device, addrs []po.DeviceAddress, result
 	return records
 }
 
-// propertyCode 物模型属性编码（identifier）+ 所属模型 ID + 读写模式。
-// 带上 model_id 是为了在任务构建时再核一次「点位绑定的属性确实属于设备所绑的模型」；
-// accessMode 决定该点位是否进入采集调度（不含 R 即只写属性，不采集）。
+// propertyCode 物模型属性编码（identifier）+ 所属模型编码（thing_model.code）+ 读写模式。
+// modelCode 随绑定该属性的点位下发到记录；accessMode 决定该点位是否进入采集调度
+// （不含 R 即只写属性，不采集）。
 type propertyCode struct {
-	modelID    string
+	modelCode  string
 	code       string
 	accessMode string
 }
 
-// loadThingModelCodes 预加载设备物模型编码（deviceID -> thing_model.code）与
-// 属性编码/读写模式（propertyID -> thing_model_property），前者供 toRecords 随
-// 记录下发，后者供任务构建时判断点位是否进入采集（只写属性不采集）。
+// loadThingModelCodes 预加载全部物模型属性的编码/读写模式（propertyID -> propertyCode）。
 //
-// 物模型是**可选绑定**：没绑定就没有编码（记录里是空串）。两张表缺失或查询失败
-// 只记一条警告并返回空表 —— 此时不做属性侧收紧（与历史行为一致），也不该让整台
-// 设备因此停采（单测库与早期版本库不一定有这两张表）。
-//
-// 查询按设备所绑模型一次取回（而不是按点位 IN 上千个属性 ID），避免拼出超长
-// SQL；物模型数量本就远小于点位数。
-func loadThingModelCodes(db *gorm.DB, devices []po.Device) (map[string]string, map[string]propertyCode) {
-	deviceCodes := make(map[string]string)
+// 设备不再绑定物模型，物模型编码由点位绑定的属性推导，因此这里只需属性表与模型表。
+// 物模型是**可选绑定**：点位没绑定属性就没有编码（记录里是空串）。两张表缺失或
+// 查询失败只记一条警告并返回空表 —— 此时不做属性侧收紧（与历史行为一致），也不该
+// 让设备因此停采（单测库与早期版本库不一定有这两张表）。
+func loadThingModelCodes(db *gorm.DB) map[string]propertyCode {
 	propCodes := make(map[string]propertyCode)
 
-	modelIDs := make([]string, 0, len(devices))
-	seen := make(map[string]struct{}, len(devices))
-	for _, d := range devices {
-		if d.ModelID == "" {
-			continue
-		}
-		if _, ok := seen[d.ModelID]; ok {
-			continue
-		}
-		seen[d.ModelID] = struct{}{}
-		modelIDs = append(modelIDs, d.ModelID)
-	}
-	if len(modelIDs) == 0 {
-		return deviceCodes, propCodes
-	}
-
 	var models []po.ThingModel
-	if err := db.Select("id", "code").Where("id IN ?", modelIDs).Find(&models).Error; err != nil {
+	if err := db.Select("id", "code").Find(&models).Error; err != nil {
 		logger.Warn("collector: load thing models failed, records will omit thingModelCode: %v", err)
-		return deviceCodes, propCodes
+		return propCodes
 	}
 	codeByModel := make(map[string]string, len(models))
 	for _, m := range models {
 		codeByModel[m.ID] = m.Code
 	}
-	for _, d := range devices {
-		if c, ok := codeByModel[d.ModelID]; ok && c != "" {
-			deviceCodes[d.ID] = c
-		}
-	}
 
 	var props []po.ThingModelProperty
-	if err := db.Select("id", "model_id", "identifier", "access_mode").
-		Where("model_id IN ?", modelIDs).Find(&props).Error; err != nil {
+	if err := db.Select("id", "model_id", "identifier", "access_mode").Find(&props).Error; err != nil {
 		logger.Warn("collector: load thing model properties failed, records will omit propertyCode: %v", err)
-		return deviceCodes, propCodes
+		return propCodes
 	}
 	for _, p := range props {
-		propCodes[p.ID] = propertyCode{modelID: p.ModelID, code: p.Identifier, accessMode: p.AccessMode}
+		propCodes[p.ID] = propertyCode{
+			modelCode:  codeByModel[p.ModelID],
+			code:       p.Identifier,
+			accessMode: p.AccessMode,
+		}
 	}
-	return deviceCodes, propCodes
+	return propCodes
 }
 
 // loadCollectorGroups 加载全部采集组（含停用组，由调用方按 status 判定）。

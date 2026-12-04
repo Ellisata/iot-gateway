@@ -91,6 +91,9 @@ func registeredRoutes(e *gin.Engine) map[string]bool {
 //   - /backup/*：整组**刻意**不镜像。恢复是覆盖配置的高风险动作，而 /agentApi
 //     免鉴权；即使只镜像“列表/创建/下载”，也会把含明文凭据的包暴露给任何能
 //     访问网关端口的主机。备份只允许管理员 JWT 或本地 CLI。
+//   - 用户/账号接口整组**刻意**不镜像：/profile 与 /user/password 依赖 JWT 注入的
+//     身份（本分组免鉴权，永远调不通）；login 对 dsh 无用途；users 的增删改是
+//     账号管理动作，回归管理端（JWT）。理由同见 agentApiRouter.go 文件头。
 //
 // 注意 /openApiSecret/* 不在此列 —— 它以 /openApiSecret 开头，不是 /openApi/ 分段，
 // 属于内部接口，应当在 /agentApi 下有镜像。
@@ -98,7 +101,19 @@ func isMirroredElsewhere(path string) bool {
 	return path == "/health" ||
 		path == "/admin" || strings.HasPrefix(path, "/admin/") ||
 		strings.HasPrefix(path, "/openApi/") ||
-		strings.HasPrefix(path, "/backup/")
+		strings.HasPrefix(path, "/backup/") ||
+		isUserAccountPath(path)
+}
+
+// isUserAccountPath 用户/账号路由整组不镜像（理由见 isMirroredElsewhere）。
+// 单独拆出来，是因为将来新增用户接口时，这条路径族会一并被排除 —— 也就不会
+// 有人把一个身份绑定的接口"顺手"镜像进免鉴权分组。
+func isUserAccountPath(path string) bool {
+	switch path {
+	case "/user/login", "/user/password", "/profile", "/createUser", "/users":
+		return true
+	}
+	return strings.HasPrefix(path, "/users/")
 }
 
 // TestAgentApiMirrorsInternalRoutes 是 agentApiRouter.go 的**防漂移守卫**。
@@ -294,7 +309,7 @@ func TestAgentApiSurfaceIsComplete(t *testing.T) {
 
 // TestAgentApiSurfaceConfirmDerivation 钉住"确认与否"的推导规则。
 //
-// Confirm 刻意不写进表里（见 SurfaceEntry 的注释）：一处规则好过 83 处抄写。
+// Confirm 刻意不写进表里（见 SurfaceEntry 的注释）：一处规则好过逐条抄写。
 // 但"不写"就意味着它只能靠推导 —— 这条测试确保推导没有反过来把 read 也算成要确认，
 // 那会让 dsh 对每个查询都弹一次确认，实际结果是使用者把确认当噪音点掉。
 func TestAgentApiSurfaceConfirmDerivation(t *testing.T) {
@@ -455,11 +470,20 @@ func TestAgentApiSurfaceParamsWellFormed(t *testing.T) {
 
 	// oneof 必须被翻成 enum：rwPermission 是 R/W/RW 三选一，写成别的值服务端直接拒。
 	// 它是"靠猜必错"的典型 —— 模型的第一反应是 "read" / "write"。
-	if s, ok := routes["POST /agentApi/deviceAddress/createDeviceAddress"]; ok {
+	// 创建与更新两个入口都要钉住：更新的 binding 曾漏过 oneof，于是同一个字段
+	// 在一个入口是机器可读的 enum、在另一个入口只有散文。
+	for _, route := range []string{
+		"POST /agentApi/deviceAddress/createDeviceAddress",
+		"POST /agentApi/deviceAddress/updateDeviceAddress",
+	} {
+		s, ok := routes[route]
+		if !ok {
+			continue
+		}
 		idx := slices.IndexFunc(s.Params, func(p router.ParamSpec) bool { return p.Name == "rwPermission" })
 		if idx >= 0 && !slices.Equal(s.Params[idx].Enum, []string{"R", "W", "RW"}) {
-			t.Errorf("rwPermission 的 enum 为 %v，期望 [R W RW]（binding tag 里的 oneof 没被翻出来）",
-				s.Params[idx].Enum)
+			t.Errorf("%s: rwPermission 的 enum 为 %v，期望 [R W RW]（binding tag 里的 oneof 没被翻出来）",
+				route, s.Params[idx].Enum)
 		}
 	}
 

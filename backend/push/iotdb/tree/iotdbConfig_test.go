@@ -19,12 +19,13 @@ func TestParseConfig(t *testing.T) {
 		wantPort string
 		wantErr  string
 	}{
-		{name: "defaults", json: `{"host":"iotdb.local"}`, wantDB: "root.dbeco", wantPort: "6667"},
-		{name: "root path and numeric port", json: `{"host":"iotdb.local","port":6668,"database":"root.site.area"}`, wantDB: "root.site.area", wantPort: "6668"},
-		{name: "unsafe node sanitized", json: `{"host":"iotdb.local","database":"site; DROP DATABASE root.x"}`, wantDB: "root.site__DROP_DATABASE_root.x", wantPort: "6667"},
-		{name: "reject root database", json: `{"host":"iotdb.local","database":"root"}`, wantErr: "below root"},
+		{name: "defaults", json: `{"host":"localhost"}`, wantDB: "root.gateway", wantPort: "6667"},
+		{name: "root path and numeric port", json: `{"host":"localhost","port":6668,"database":"root.site.area"}`, wantDB: "root.site.area", wantPort: "6668"},
+		{name: "reject invalid node", json: `{"host":"localhost","database":"site-name"}`, wantErr: "invalid node"},
+		{name: "reject root path", json: `{"host":"localhost","database":"root"}`, wantErr: "below root"},
 		{name: "reject empty host", json: `{"host":" "}`, wantErr: "host is required"},
-		{name: "reject invalid port", json: `{"host":"iotdb.local","port":70000}`, wantErr: "port"},
+		{name: "reject invalid port", json: `{"host":"localhost","port":70000}`, wantErr: "port"},
+		{name: "reject invalid time zone", json: `{"host":"localhost","timeZone":"invalid-zone"}`, wantErr: "time zone"},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -63,7 +64,7 @@ func TestChannelTypeRegistration(t *testing.T) {
 	if !ok || meta.Label != "Apache IoTDB Tree" || meta.MessageBased {
 		t.Fatalf("IoTDB type metadata = %+v, registered=%v", meta, ok)
 	}
-	channel, err := push.NewTemporaryChannel(nil, "iotdb-tree", "test", `{"host":"iotdb.local","spoolDisabled":true}`)
+	channel, err := push.NewTemporaryChannel(nil, "iotdb-tree", "test", `{"host":"localhost","spoolDisabled":true}`)
 	if err != nil {
 		t.Fatalf("build IoTDB channel from registry: %v", err)
 	}

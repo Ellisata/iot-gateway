@@ -14,14 +14,16 @@ func ThingModelRoutes(r gin.IRouter, tc *controller.ThingModelController) {
 	g := r.Group("/thingModel")
 	{
 		g.POST("/createThingModel", tc.CreateThingModel)
+		g.POST("/copyThingModel", tc.CopyThingModel)
 		g.POST("/updateThingModel", tc.UpdateThingModel)
 		g.GET("/deleteThingModel/:id", tc.DeleteThingModel)
 		g.GET("/getThingModelById/:id", tc.GetThingModelByID)
 		g.GET("/pageThingModel", tc.PageThingModel)
 		g.GET("/listThingModels", tc.ListThingModels)
-		g.GET("/listThingModelDeviceOptions", tc.ListThingModelDeviceOptions)
-		g.GET("/listThingModelDevices", tc.ListThingModelDevices)
 		g.GET("/listThingModelPointOptions", tc.ListThingModelPointOptions)
+		g.GET("/pageThingModelPointDevices", tc.PageThingModelPointDevices)
+		g.GET("/pageThingModelPointOptions", tc.PageThingModelPointOptions)
+		g.GET("/listAllThingModelProperties", tc.ListAllThingModelProperties)
 		g.POST("/importThingModel", tc.ImportThingModel)
 		g.GET("/importThingModelTemplate", tc.ImportThingModelTemplate)
 

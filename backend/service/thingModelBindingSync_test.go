@@ -5,7 +5,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/Ellisata/iot-gateway-sdk/driver"
@@ -14,6 +13,7 @@ import (
 	"iot-gateway/enums"
 	"iot-gateway/model/dto"
 	"iot-gateway/model/po"
+	"iot-gateway/model/vo"
 	"iot-gateway/testutil/drivertest"
 )
 
@@ -27,11 +27,11 @@ func seedBindingProtocol(t *testing.T, db *gorm.DB) {
 	}
 }
 
-func seedBindingDevice(t *testing.T, db *gorm.DB, name, modelID string) po.Device {
+func seedBindingDevice(t *testing.T, db *gorm.DB, name string) po.Device {
 	t.Helper()
 	dev := po.Device{
 		Code: name, Name: name, ProtocolID: "proto-bind",
-		ProtocolJSON: "{}", ModelID: modelID, Status: 1,
+		ProtocolJSON: "{}", Status: 1,
 	}
 	if err := db.Create(&dev).Error; err != nil {
 		t.Fatalf("seed device %q: %v", name, err)
@@ -53,15 +53,6 @@ func seedBindingAddress(t *testing.T, db *gorm.DB, deviceID, name, dataType, com
 	return addr
 }
 
-func reloadDevice(t *testing.T, db *gorm.DB, id string) po.Device {
-	t.Helper()
-	var dev po.Device
-	if err := db.Where("id = ?", id).First(&dev).Error; err != nil {
-		t.Fatalf("reload device %s: %v", id, err)
-	}
-	return dev
-}
-
 func reloadAddress(t *testing.T, db *gorm.DB, id string) po.DeviceAddress {
 	t.Helper()
 	var addr po.DeviceAddress
@@ -71,180 +62,6 @@ func reloadAddress(t *testing.T, db *gorm.DB, id string) po.DeviceAddress {
 	return addr
 }
 
-func TestCreateThingModelBindsDevices(t *testing.T) {
-	db := newThingModelTestDB(t)
-	seedBindingProtocol(t, db)
-	svc := NewThingModelService(db)
-	ctx := context.Background()
-
-	dev1 := seedBindingDevice(t, db, "bind-dev-1", "")
-	dev2 := seedBindingDevice(t, db, "bind-dev-2", "")
-
-	// 去重、空白、空串都应被归一
-	if err := svc.CreateThingModel(ctx, &dto.CreateThingModelDTO{
-		Code: "m_bind", Name: "绑定设备模型", Category: "sensor",
-		DeviceIDs: []string{dev1.ID, " " + dev2.ID + " ", dev1.ID, ""},
-	}); err != nil {
-		t.Fatalf("create model with devices: %v", err)
-	}
-	var model po.ThingModel
-	if err := db.Where("code = ?", "m_bind").First(&model).Error; err != nil {
-		t.Fatalf("load model: %v", err)
-	}
-	if got := reloadDevice(t, db, dev1.ID).ModelID; got != model.ID {
-		t.Fatalf("dev1.model_id = %q, want %q", got, model.ID)
-	}
-	if got := reloadDevice(t, db, dev2.ID).ModelID; got != model.ID {
-		t.Fatalf("dev2.model_id = %q, want %q", got, model.ID)
-	}
-
-	// 不存在的设备：整单回滚，模型行也不能留下
-	wantThingModelErrCode(t, svc.CreateThingModel(ctx, &dto.CreateThingModelDTO{
-		Code: "m_missing_dev", Name: "缺设备模型", DeviceIDs: []string{"no-such-device"},
-	}), enums.DeviceNotExistsEnum.GetCode())
-	var count int64
-	if err := db.Model(&po.ThingModel{}).Where("code = ?", "m_missing_dev").Count(&count).Error; err != nil {
-		t.Fatalf("count model: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("失败创建留下了模型行 count=%d", count)
-	}
-
-	// 已有点位绑定属性的设备不能绑到新模型（41013）
-	lockedModel := seedThingModel(t, svc, "m_locked", "锁定模型", "sensor")
-	lockedProp := seedThingModelProperty(t, svc, lockedModel.ID, "temperature")
-	lockedDev := seedBindingDevice(t, db, "bind-dev-locked", lockedModel.ID)
-	seedBindingAddress(t, db, lockedDev.ID, "D100", "float32", driver.TypeFloat, "R", lockedProp.ID)
-
-	wantThingModelErrCode(t, svc.CreateThingModel(ctx, &dto.CreateThingModelDTO{
-		Code: "m_conflict", Name: "冲突模型", DeviceIDs: []string{lockedDev.ID},
-	}), enums.ThingModelBindingLockedEnum.GetCode())
-
-	// 超过 200 个去重后的 ID
-	tooMany := make([]string, 0, thingModelBindingLimit+1)
-	for i := 0; i <= thingModelBindingLimit; i++ {
-		tooMany = append(tooMany, fmt.Sprintf("dev-%03d", i))
-	}
-	wantThingModelErrCode(t, svc.CreateThingModel(ctx, &dto.CreateThingModelDTO{
-		Code: "m_too_many", Name: "超限模型", DeviceIDs: tooMany,
-	}), enums.ThingModelBindingLimitEnum.GetCode())
-}
-
-func TestUpdateThingModelSyncsDevices(t *testing.T) {
-	db := newThingModelTestDB(t)
-	seedBindingProtocol(t, db)
-	svc := NewThingModelService(db)
-	ctx := context.Background()
-
-	model := seedThingModel(t, svc, "m_sync", "同步模型", "sensor")
-	keepDev := seedBindingDevice(t, db, "sync-keep", model.ID)
-	removeDev := seedBindingDevice(t, db, "sync-remove", model.ID)
-	freeDev := seedBindingDevice(t, db, "sync-free", "")
-	addDev := seedBindingDevice(t, db, "sync-add", "")
-
-	// 省略 DeviceIDs = 不改绑定
-	if err := svc.UpdateThingModel(ctx, &dto.UpdateThingModelDTO{
-		ID: model.ID, Name: model.Name, Category: model.Category,
-	}); err != nil {
-		t.Fatalf("update without deviceIds: %v", err)
-	}
-	if got := reloadDevice(t, db, removeDev.ID).ModelID; got != model.ID {
-		t.Fatalf("nil deviceIds 不应解绑: model_id=%q", got)
-	}
-
-	// 同请求一加一减
-	desired := []string{keepDev.ID, freeDev.ID}
-	if err := svc.UpdateThingModel(ctx, &dto.UpdateThingModelDTO{
-		ID: model.ID, Name: model.Name, Category: model.Category, DeviceIDs: &desired,
-	}); err != nil {
-		t.Fatalf("sync add/remove: %v", err)
-	}
-	if got := reloadDevice(t, db, removeDev.ID).ModelID; got != "" {
-		t.Fatalf("removeDev 应被解绑, got %q", got)
-	}
-	if got := reloadDevice(t, db, freeDev.ID).ModelID; got != model.ID {
-		t.Fatalf("freeDev 应绑定, got %q", got)
-	}
-	if got := reloadDevice(t, db, keepDev.ID).ModelID; got != model.ID {
-		t.Fatalf("keepDev 应保持绑定, got %q", got)
-	}
-	if got := reloadDevice(t, db, addDev.ID).ModelID; got != "" {
-		t.Fatalf("未出现在列表里的 addDev 不应被绑定, got %q", got)
-	}
-
-	// 空数组 = 全部解绑
-	empty := []string{}
-	if err := svc.UpdateThingModel(ctx, &dto.UpdateThingModelDTO{
-		ID: model.ID, Name: model.Name, Category: model.Category, DeviceIDs: &empty,
-	}); err != nil {
-		t.Fatalf("unbind all: %v", err)
-	}
-	if got := reloadDevice(t, db, keepDev.ID).ModelID; got != "" {
-		t.Fatalf("keepDev 应被解绑, got %q", got)
-	}
-	if got := reloadDevice(t, db, freeDev.ID).ModelID; got != "" {
-		t.Fatalf("freeDev 应被解绑, got %q", got)
-	}
-
-	// 解绑一个点位已绑属性的设备 → 41013，且同请求里的其它解绑要回滚
-	boundDev := seedBindingDevice(t, db, "sync-bound", model.ID)
-	otherDev := seedBindingDevice(t, db, "sync-other", model.ID)
-	prop := seedThingModelProperty(t, svc, model.ID, "temperature")
-	boundAddr := seedBindingAddress(t, db, boundDev.ID, "D200", "float32", driver.TypeFloat, "R", prop.ID)
-	// desired 只留 otherDev：boundDev 被解绑且它绑着属性 → 41013
-	keepOther := []string{otherDev.ID}
-	wantThingModelErrCode(t, svc.UpdateThingModel(ctx, &dto.UpdateThingModelDTO{
-		ID: model.ID, Name: model.Name, Category: model.Category, DeviceIDs: &keepOther,
-	}), enums.ThingModelBindingLockedEnum.GetCode())
-	if got := reloadDevice(t, db, otherDev.ID).ModelID; got != model.ID {
-		t.Fatalf("失败请求应回滚 otherDev 的绑定, got %q", got)
-	}
-	if got := reloadDevice(t, db, boundDev.ID).ModelID; got != model.ID {
-		t.Fatalf("失败请求应回滚 boundDev 的绑定, got %q", got)
-	}
-
-	// 先解除点位上的属性绑定，后面才有"无锁设备"可解绑
-	if err := db.Model(&po.DeviceAddress{}).Where("id = ?", boundAddr.ID).
-		Update("property_id", "").Error; err != nil {
-		t.Fatalf("unbind address: %v", err)
-	}
-
-	// 停用模型 + 新增设备 → 41012
-	disabled := 0
-	wantThingModelErrCode(t, svc.UpdateThingModel(ctx, &dto.UpdateThingModelDTO{
-		ID: model.ID, Name: model.Name, Category: model.Category,
-		Status: &disabled, DeviceIDs: &[]string{addDev.ID},
-	}), enums.ThingModelDisabledEnum.GetCode())
-	if got := reloadDevice(t, db, addDev.ID).ModelID; got != "" {
-		t.Fatalf("失败请求不应绑定 addDev, got %q", got)
-	}
-
-	// 停用 + 只移除 → 允许
-	unbindAll := []string{}
-	if err := svc.UpdateThingModel(ctx, &dto.UpdateThingModelDTO{
-		ID: model.ID, Name: model.Name, Category: model.Category,
-		Status: &disabled, DeviceIDs: &unbindAll,
-	}); err != nil {
-		t.Fatalf("disable + unbind all: %v", err)
-	}
-	if got := reloadDevice(t, db, boundDev.ID).ModelID; got != "" {
-		t.Fatalf("boundDev 应被解绑, got %q", got)
-	}
-
-	// 同一次请求里启用 + 加设备 → 允许（先落 status 再校验）
-	enabled := 1
-	addOne := []string{addDev.ID}
-	if err := svc.UpdateThingModel(ctx, &dto.UpdateThingModelDTO{
-		ID: model.ID, Name: model.Name, Category: model.Category,
-		Status: &enabled, DeviceIDs: &addOne,
-	}); err != nil {
-		t.Fatalf("enable + bind: %v", err)
-	}
-	if got := reloadDevice(t, db, addDev.ID).ModelID; got != model.ID {
-		t.Fatalf("addDev 应已绑定, got %q", got)
-	}
-}
-
 func TestCreateThingModelPropertyBindsAddresses(t *testing.T) {
 	db := newThingModelTestDB(t)
 	seedBindingProtocol(t, db)
@@ -252,18 +69,17 @@ func TestCreateThingModelPropertyBindsAddresses(t *testing.T) {
 	ctx := context.Background()
 
 	model := seedThingModel(t, svc, "m_points", "点位模型", "sensor")
-	dev := seedBindingDevice(t, db, "points-dev", model.ID)
-	dev2 := seedBindingDevice(t, db, "points-dev-2", model.ID)
+	dev := seedBindingDevice(t, db, "points-dev")
+	dev2 := seedBindingDevice(t, db, "points-dev-2")
 	addr1 := seedBindingAddress(t, db, dev.ID, "PD100", "float32", driver.TypeFloat, "R", "")
-	// 一个属性可以绑多台设备的点位，但同一设备最多一个点位
 	addr2 := seedBindingAddress(t, db, dev2.ID, "PD101", "float32", driver.TypeFloat, "R", "")
 
 	if err := svc.CreateThingModelProperty(ctx, &dto.CreateThingModelPropertyDTO{
 		ModelID: model.ID, Identifier: "temperature", Name: "温度",
 		Kind: "float", AccessMode: "R",
-		AddressIDs: []string{addr1.ID, " " + addr2.ID + " ", addr1.ID},
+		AddressIDs: []string{" " + addr1.ID + " "},
 	}); err != nil {
-		t.Fatalf("create property with points: %v", err)
+		t.Fatalf("create property with point: %v", err)
 	}
 	var prop po.ThingModelProperty
 	if err := db.Where("model_id = ? AND identifier = ?", model.ID, "temperature").First(&prop).Error; err != nil {
@@ -272,17 +88,17 @@ func TestCreateThingModelPropertyBindsAddresses(t *testing.T) {
 	if got := reloadAddress(t, db, addr1.ID).PropertyID; got != prop.ID {
 		t.Fatalf("addr1.property_id = %q, want %q", got, prop.ID)
 	}
-	if got := reloadAddress(t, db, addr2.ID).PropertyID; got != prop.ID {
-		t.Fatalf("addr2.property_id = %q, want %q", got, prop.ID)
+	if got := reloadAddress(t, db, addr2.ID).PropertyID; got != "" {
+		t.Fatalf("addr2 不应被绑定, got %q", got)
 	}
 
-	// 同一设备对同一属性绑两个点位 → 41021（迁移 027 的部分唯一索引是硬约束）
+	// 属性与点位 1 对 1：一次绑两个（跨设备也算）→ 41022
 	dup1 := seedBindingAddress(t, db, dev.ID, "PD106", "float32", driver.TypeFloat, "R", "")
-	dup2 := seedBindingAddress(t, db, dev.ID, "PD107", "float32", driver.TypeFloat, "R", "")
+	dup2 := seedBindingAddress(t, db, dev2.ID, "PD107", "float32", driver.TypeFloat, "R", "")
 	wantThingModelErrCode(t, svc.CreateThingModelProperty(ctx, &dto.CreateThingModelPropertyDTO{
-		ModelID: model.ID, Identifier: "dup_points", Name: "同设备多点",
+		ModelID: model.ID, Identifier: "dup_points", Name: "一次多点",
 		Kind: "float", AccessMode: "R", AddressIDs: []string{dup1.ID, dup2.ID},
-	}), enums.ThingModelDevicePointDupEnum.GetCode())
+	}), enums.ThingModelPropertySinglePointEnum.GetCode())
 
 	// 点位已绑其他属性 → 41019
 	otherProp := seedThingModelProperty(t, svc, model.ID, "setpoint")
@@ -292,21 +108,38 @@ func TestCreateThingModelPropertyBindsAddresses(t *testing.T) {
 	}), enums.ThingModelPointBoundElsewhereEnum.GetCode())
 	_ = otherProp
 
-	// 跨模型 → 41014
-	otherModel := seedThingModel(t, svc, "m_other", "另一个模型", "sensor")
-	otherDev := seedBindingDevice(t, db, "points-other-dev", otherModel.ID)
+	// 其他设备的点位也能绑定（设备不绑定模型，跨模型不再是错误）
+	otherDev := seedBindingDevice(t, db, "points-other-dev")
 	crossAddr := seedBindingAddress(t, db, otherDev.ID, "PD102", "float32", driver.TypeFloat, "R", "")
-	wantThingModelErrCode(t, svc.CreateThingModelProperty(ctx, &dto.CreateThingModelPropertyDTO{
+	if err := svc.CreateThingModelProperty(ctx, &dto.CreateThingModelPropertyDTO{
 		ModelID: model.ID, Identifier: "cross", Name: "跨模型",
 		Kind: "float", AccessMode: "R", AddressIDs: []string{crossAddr.ID},
-	}), enums.ThingModelBindingMismatchEnum.GetCode())
+	}); err != nil {
+		t.Fatalf("bind point from another device: %v", err)
+	}
+	var crossProp po.ThingModelProperty
+	if err := db.Where("model_id = ? AND identifier = ?", model.ID, "cross").First(&crossProp).Error; err != nil {
+		t.Fatalf("load cross property: %v", err)
+	}
+	if got := reloadAddress(t, db, crossAddr.ID).PropertyID; got != crossProp.ID {
+		t.Fatalf("crossAddr.property_id = %q, want %q", got, crossProp.ID)
+	}
 
-	// kind 不符 → 41016
+	// kind 只是语义说明：string 点位也能绑到 float 属性上（不再 41016）。
 	strAddr := seedBindingAddress(t, db, dev.ID, "PD103", "string", driver.TypeString, "R", "")
-	wantThingModelErrCode(t, svc.CreateThingModelProperty(ctx, &dto.CreateThingModelPropertyDTO{
-		ModelID: model.ID, Identifier: "kind_bad", Name: "类型不符",
+	if err := svc.CreateThingModelProperty(ctx, &dto.CreateThingModelPropertyDTO{
+		ModelID: model.ID, Identifier: "kind_note", Name: "类型仅说明",
 		Kind: "float", AccessMode: "R", AddressIDs: []string{strAddr.ID},
-	}), enums.ThingModelKindMismatchEnum.GetCode())
+	}); err != nil {
+		t.Fatalf("bind kind-mismatched point: %v", err)
+	}
+	var noteProp po.ThingModelProperty
+	if err := db.Where("model_id = ? AND identifier = ?", model.ID, "kind_note").First(&noteProp).Error; err != nil {
+		t.Fatalf("load note property: %v", err)
+	}
+	if got := reloadAddress(t, db, strAddr.ID).PropertyID; got != noteProp.ID {
+		t.Fatalf("strAddr.property_id = %q, want %q", got, noteProp.ID)
+	}
 
 	// 权限不覆盖 → 41017（R 点位绑 RW 属性）
 	rwAddr := seedBindingAddress(t, db, dev.ID, "PD104", "float32", driver.TypeFloat, "R", "")
@@ -342,14 +175,14 @@ func TestUpdateThingModelPropertySyncsAddresses(t *testing.T) {
 	ctx := context.Background()
 
 	model := seedThingModel(t, svc, "m_prop_sync", "属性同步模型", "sensor")
-	dev := seedBindingDevice(t, db, "prop-sync-dev", model.ID)
-	dev2 := seedBindingDevice(t, db, "prop-sync-dev-2", model.ID)
+	dev := seedBindingDevice(t, db, "prop-sync-dev")
+	dev2 := seedBindingDevice(t, db, "prop-sync-dev-2")
 	addr1 := seedBindingAddress(t, db, dev.ID, "PS100", "float32", driver.TypeFloat, "R", "")
 	addr2 := seedBindingAddress(t, db, dev2.ID, "PS101", "float32", driver.TypeFloat, "R", "")
 
 	if err := svc.CreateThingModelProperty(ctx, &dto.CreateThingModelPropertyDTO{
 		ModelID: model.ID, Identifier: "temperature", Name: "温度",
-		Kind: "float", AccessMode: "R", AddressIDs: []string{addr1.ID, addr2.ID},
+		Kind: "float", AccessMode: "R", AddressIDs: []string{addr1.ID},
 	}); err != nil {
 		t.Fatalf("create property: %v", err)
 	}
@@ -381,7 +214,7 @@ func TestUpdateThingModelPropertySyncsAddresses(t *testing.T) {
 		t.Fatalf("addr1 应被解绑, got %q", got)
 	}
 	if got := reloadAddress(t, db, addr2.ID).PropertyID; got != "" {
-		t.Fatalf("addr2 应被解绑, got %q", got)
+		t.Fatalf("addr2 不应被绑定, got %q", got)
 	}
 
 	// 同请求改 kind + 清空绑定 → 允许
@@ -405,18 +238,46 @@ func TestUpdateThingModelPropertySyncsAddresses(t *testing.T) {
 		t.Fatalf("rebind point: %v", err)
 	}
 
-	// 同一设备追加第二个点位 → 41021（同设备上保留的 addr1 与新增点冲突）
-	dupAddr := seedBindingAddress(t, db, dev.ID, "PS103", "float32", driver.TypeFloat, "R", "")
+	// 1 对 1：同一个属性追加第二个点位（跨设备也算）→ 41022
+	dupAddr := seedBindingAddress(t, db, dev2.ID, "PS103", "float32", driver.TypeFloat, "R", "")
 	dupAdd := []string{addr1.ID, dupAddr.ID}
 	wantThingModelErrCode(t, svc.UpdateThingModelProperty(ctx, &dto.UpdateThingModelPropertyDTO{
 		ID: prop.ID, Identifier: prop.Identifier, Name: "温度",
 		Kind: "float", AccessMode: "R", AddressIDs: &dupAdd,
-	}), enums.ThingModelDevicePointDupEnum.GetCode())
+	}), enums.ThingModelPropertySinglePointEnum.GetCode())
 
-	// 保留一条绑定时改 kind → 41018
-	wantThingModelErrCode(t, svc.UpdateThingModelProperty(ctx, &dto.UpdateThingModelPropertyDTO{
+	// 换绑到另一台设备的一个点位：先解绑旧点、再绑新点，允许
+	replace := []string{addr2.ID}
+	if err := svc.UpdateThingModelProperty(ctx, &dto.UpdateThingModelPropertyDTO{
+		ID: prop.ID, Identifier: prop.Identifier, Name: "温度",
+		Kind: "float", AccessMode: "R", AddressIDs: &replace,
+	}); err != nil {
+		t.Fatalf("replace binding with another device point: %v", err)
+	}
+	if got := reloadAddress(t, db, addr1.ID).PropertyID; got != "" {
+		t.Fatalf("换绑后 addr1 应被解绑, got %q", got)
+	}
+	if got := reloadAddress(t, db, addr2.ID).PropertyID; got != prop.ID {
+		t.Fatalf("换绑后 addr2 应绑定到属性, got %q", got)
+	}
+	// 换回 addr1，后续 41018/41019 断言仍以 addr1 为保留绑定
+	if err := svc.UpdateThingModelProperty(ctx, &dto.UpdateThingModelPropertyDTO{
+		ID: prop.ID, Identifier: prop.Identifier, Name: "温度",
+		Kind: "float", AccessMode: "R", AddressIDs: &rebind,
+	}); err != nil {
+		t.Fatalf("rebind addr1: %v", err)
+	}
+
+	// 保留一条绑定时：kind 只作说明可改，改 access_mode → 41018
+	if err := svc.UpdateThingModelProperty(ctx, &dto.UpdateThingModelPropertyDTO{
 		ID: prop.ID, Identifier: prop.Identifier, Name: "温度",
 		Kind: "string", AccessMode: "R", AddressIDs: &rebind,
+	}); err != nil {
+		t.Fatalf("change bound property kind: %v", err)
+	}
+	wantThingModelErrCode(t, svc.UpdateThingModelProperty(ctx, &dto.UpdateThingModelPropertyDTO{
+		ID: prop.ID, Identifier: prop.Identifier, Name: "温度",
+		Kind: "string", AccessMode: "RW", AddressIDs: &rebind,
 	}), enums.ThingModelPropertyBoundImmutableEnum.GetCode())
 
 	// 抢别的属性的点位 → 41019
@@ -450,99 +311,13 @@ func TestUpdateThingModelPropertySyncsAddresses(t *testing.T) {
 		t.Fatalf("rename with retained binding on disabled model: %v", err)
 	}
 
-	// 停用模型新增点位 → 41012（放在另一台设备上，避免先撞同设备唯一约束）
+	// 停用模型换绑到新点位 → 41012（1 对 1 下是替换而非追加）
 	newAddr := seedBindingAddress(t, db, dev2.ID, "PS102", "float32", driver.TypeFloat, "R", "")
-	add := []string{addr1.ID, newAddr.ID}
+	add := []string{newAddr.ID}
 	wantThingModelErrCode(t, svc.UpdateThingModelProperty(ctx, &dto.UpdateThingModelPropertyDTO{
-		ID: prop.ID, Identifier: prop.Identifier, Name: "停用后加点",
+		ID: prop.ID, Identifier: prop.Identifier, Name: "停用后换绑",
 		Kind: "float", AccessMode: "R", AddressIDs: &add,
 	}), enums.ThingModelDisabledEnum.GetCode())
-}
-
-func TestListThingModelDeviceOptions(t *testing.T) {
-	db := newThingModelTestDB(t)
-	seedBindingProtocol(t, db)
-	svc := NewThingModelService(db)
-	ctx := context.Background()
-
-	model := seedThingModel(t, svc, "m_options", "选项模型", "sensor")
-	prop := seedThingModelProperty(t, svc, model.ID, "temperature")
-	lockedDev := seedBindingDevice(t, db, "options-locked", model.ID)
-	seedBindingAddress(t, db, lockedDev.ID, "OD100", "float32", driver.TypeFloat, "R", prop.ID)
-	freeDev := seedBindingDevice(t, db, "options-free", "")
-	otherDev := seedBindingDevice(t, db, "options-other", "")
-
-	res, err := svc.ListThingModelDeviceOptions(ctx, model.ID, "")
-	if err != nil {
-		t.Fatalf("list device options: %v", err)
-	}
-	opts := res.Records
-	if res.Truncated {
-		t.Fatalf("只查 3 台设备不应标记 truncated")
-	}
-	if len(opts) != 3 {
-		t.Fatalf("设备选项数 = %d, want 3", len(opts))
-	}
-	// 绑定当前模型的设备必须排在首批结果最前，编辑态打开时才能回填已选标签
-	if opts[0].ID != lockedDev.ID {
-		t.Fatalf("首条应为已绑定当前模型的设备 %s，实际 %s", lockedDev.ID, opts[0].ID)
-	}
-	byID := make(map[string]int, len(opts))
-	for i, opt := range opts {
-		byID[opt.ID] = i
-	}
-	if !opts[byID[lockedDev.ID]].Locked {
-		t.Fatalf("lockedDev 应标记 locked")
-	}
-	if opts[byID[freeDev.ID]].Locked || opts[byID[otherDev.ID]].Locked {
-		t.Fatalf("无绑定属性的设备不应 locked")
-	}
-	if got := opts[byID[lockedDev.ID]].ModelName; got != model.Name {
-		t.Fatalf("modelName = %q, want %q", got, model.Name)
-	}
-
-	// keyword 同时匹配名称与编码，且在带 modelId 时可以缩小到目标设备
-	filtered, err := svc.ListThingModelDeviceOptions(ctx, model.ID, "options-free")
-	if err != nil {
-		t.Fatalf("search device options: %v", err)
-	}
-	if len(filtered.Records) != 1 || filtered.Records[0].ID != freeDev.ID {
-		t.Fatalf("keyword 搜索结果不符: %+v", filtered.Records)
-	}
-	byCode, err := svc.ListThingModelDeviceOptions(ctx, "", "options-other")
-	if err != nil {
-		t.Fatalf("search by code: %v", err)
-	}
-	if len(byCode.Records) != 1 || byCode.Records[0].ID != otherDev.ID {
-		t.Fatalf("按编码搜索结果不符: %+v", byCode.Records)
-	}
-
-	// 超过上限：只返回 200 条并置 truncated，提示前端继续输入
-	var bulk []po.Device
-	for i := 0; i <= thingModelDeviceOptionLimit; i++ {
-		name := fmt.Sprintf("bulk-%03d", i)
-		bulk = append(bulk, po.Device{
-			Code: name, Name: name, ProtocolID: "proto-bind", ProtocolJSON: "{}", Status: 1,
-		})
-	}
-	if err := db.CreateInBatches(&bulk, 50).Error; err != nil {
-		t.Fatalf("seed bulk devices: %v", err)
-	}
-	truncated, err := svc.ListThingModelDeviceOptions(ctx, "", "bulk-")
-	if err != nil {
-		t.Fatalf("search bulk: %v", err)
-	}
-	if !truncated.Truncated {
-		t.Fatalf("命中 %d 条时应标记 truncated", len(truncated.Records))
-	}
-	if len(truncated.Records) != thingModelDeviceOptionLimit {
-		t.Fatalf("截断后条数 = %d, want %d", len(truncated.Records), thingModelDeviceOptionLimit)
-	}
-
-	wantThingModelErrCode(t, func() error {
-		_, err := svc.ListThingModelDeviceOptions(ctx, "no-such-model", "")
-		return err
-	}(), enums.ThingModelNotExistsEnum.GetCode())
 }
 
 func TestListThingModelPointOptions(t *testing.T) {
@@ -552,22 +327,21 @@ func TestListThingModelPointOptions(t *testing.T) {
 	ctx := context.Background()
 
 	model := seedThingModel(t, svc, "m_point_opts", "点位选项模型", "sensor")
-	dev := seedBindingDevice(t, db, "point-opts-dev", model.ID)
+	dev := seedBindingDevice(t, db, "point-opts-dev")
 	prop := seedThingModelProperty(t, svc, model.ID, "temperature")
 	bound := seedBindingAddress(t, db, dev.ID, "OP100", "float32", driver.TypeFloat, "R", prop.ID)
 	unbound := seedBindingAddress(t, db, dev.ID, "OP101", "string", driver.TypeString, "R", "")
 
-	// 未绑定该模型的设备点位不应出现
-	otherModel := seedThingModel(t, svc, "m_point_other", "别的模型", "sensor")
-	otherDev := seedBindingDevice(t, db, "point-opts-other", otherModel.ID)
-	seedBindingAddress(t, db, otherDev.ID, "OP102", "float32", driver.TypeFloat, "R", "")
+	// 其他设备的点位同样出现：属性与设备没有绑定关系。
+	otherDev := seedBindingDevice(t, db, "point-opts-other")
+	otherAddr := seedBindingAddress(t, db, otherDev.ID, "OP102", "float32", driver.TypeFloat, "R", "")
 
-	opts, err := svc.ListThingModelPointOptions(ctx, model.ID)
+	opts, err := svc.ListThingModelPointOptions(ctx)
 	if err != nil {
 		t.Fatalf("list point options: %v", err)
 	}
-	if len(opts) != 2 {
-		t.Fatalf("点位选项数 = %d, want 2: %+v", len(opts), opts)
+	if len(opts) != 3 {
+		t.Fatalf("点位选项数 = %d, want 3: %+v", len(opts), opts)
 	}
 	byID := make(map[string]int, len(opts))
 	for i, opt := range opts {
@@ -581,74 +355,16 @@ func TestListThingModelPointOptions(t *testing.T) {
 	if boundOpt.DeviceName != dev.Name || boundOpt.DeviceCode != dev.Code {
 		t.Fatalf("设备信息未回填: %+v", boundOpt)
 	}
-	unboundOpt := opts[byID[unbound.ID]]
-	if unboundOpt.Kind != "string" || unboundOpt.PropertyID != "" {
+	// 「已绑定属性」要带模型名：属性标识只在模型内唯一，同名属性可能跨模型。
+	if boundOpt.ModelID != model.ID || boundOpt.ModelName != model.Name {
+		t.Fatalf("绑定属性的模型信息未回填: %+v", boundOpt)
+	}
+	if unboundOpt := opts[byID[unbound.ID]]; unboundOpt.Kind != "string" || unboundOpt.PropertyID != "" {
 		t.Fatalf("未绑定点位选项不完整: %+v", unboundOpt)
 	}
-
-	wantThingModelErrCode(t, func() error {
-		_, err := svc.ListThingModelPointOptions(ctx, "")
-		return err
-	}(), enums.ParamValidEnum.GetCode())
-	wantThingModelErrCode(t, func() error {
-		_, err := svc.ListThingModelPointOptions(ctx, "no-such-model")
-		return err
-	}(), enums.ThingModelNotExistsEnum.GetCode())
-}
-
-func TestListThingModelDevices(t *testing.T) {
-	db := newThingModelTestDB(t)
-	seedBindingProtocol(t, db)
-	svc := NewThingModelService(db)
-	ctx := context.Background()
-
-	model := seedThingModel(t, svc, "m_bound_devs", "绑定设备列表", "sensor")
-	prop := seedThingModelProperty(t, svc, model.ID, "temperature")
-	lockedDev := seedBindingDevice(t, db, "bound-dev-locked", model.ID)
-	seedBindingAddress(t, db, lockedDev.ID, "BD100", "float32", driver.TypeFloat, "R", prop.ID)
-	plainDev := seedBindingDevice(t, db, "bound-dev-plain", model.ID)
-	// 别的模型的设备不能混进来
-	otherModel := seedThingModel(t, svc, "m_bound_other", "别的模型", "sensor")
-	seedBindingDevice(t, db, "bound-dev-other", otherModel.ID)
-
-	rows, err := svc.ListThingModelDevices(ctx, model.ID)
-	if err != nil {
-		t.Fatalf("list bound devices: %v", err)
+	if otherOpt := opts[byID[otherAddr.ID]]; otherOpt.DeviceID != otherDev.ID {
+		t.Fatalf("其他设备点位缺失: %+v", otherOpt)
 	}
-	if len(rows) != 2 {
-		t.Fatalf("已绑定设备数 = %d, want 2: %+v", len(rows), rows)
-	}
-	byID := make(map[string]int, len(rows))
-	for i, r := range rows {
-		byID[r.ID] = i
-	}
-	if _, ok := byID[lockedDev.ID]; !ok {
-		t.Fatalf("缺少 lockedDev")
-	}
-	if _, ok := byID[plainDev.ID]; !ok {
-		t.Fatalf("缺少 plainDev")
-	}
-	if got := rows[byID[lockedDev.ID]].ProtocolName; got != drivertest.TestProtocol {
-		t.Fatalf("protocolName = %q, want %q", got, drivertest.TestProtocol)
-	}
-
-	emptyModel := seedThingModel(t, svc, "m_bound_empty", "空绑定模型", "sensor")
-	empty, err := svc.ListThingModelDevices(ctx, emptyModel.ID)
-	if err != nil {
-		t.Fatalf("list empty model devices: %v", err)
-	}
-	if empty == nil || len(empty) != 0 {
-		t.Fatalf("空模型应返回空切片, got %+v", empty)
-	}
-
-	wantThingModelErrCode(t, func() error {
-		_, err := svc.ListThingModelDevices(ctx, "")
-		return err
-	}(), enums.ParamValidEnum.GetCode())
-	wantThingModelErrCode(t, func() error {
-		_, err := svc.ListThingModelDevices(ctx, "no-such-model")
-		return err
-	}(), enums.ThingModelNotExistsEnum.GetCode())
 }
 
 func TestListThingModelPropertyPoints(t *testing.T) {
@@ -662,8 +378,8 @@ func TestListThingModelPropertyPoints(t *testing.T) {
 	propB := seedThingModelProperty(t, svc, model.ID, "pressure")
 	propC := seedThingModelProperty(t, svc, model.ID, "humidity")
 
-	devA := seedBindingDevice(t, db, "prop-points-dev-a", model.ID)
-	devB := seedBindingDevice(t, db, "prop-points-dev-b", model.ID)
+	devA := seedBindingDevice(t, db, "prop-points-dev-a")
+	devB := seedBindingDevice(t, db, "prop-points-dev-b")
 	addrA1 := seedBindingAddress(t, db, devA.ID, "PP100", "float32", driver.TypeFloat, "R", propA.ID)
 	addrA2 := seedBindingAddress(t, db, devB.ID, "PP101", "float32", driver.TypeFloat, "R", propA.ID)
 	seedBindingAddress(t, db, devA.ID, "PP102", "float32", driver.TypeFloat, "R", propB.ID)
@@ -707,6 +423,22 @@ func TestListThingModelPropertyPoints(t *testing.T) {
 		t.Fatalf("pointCount 不符: A=%d B=%d C=%d",
 			pageCounts[propA.ID], pageCounts[propB.ID], pageCounts[propC.ID])
 	}
+	// 列表页展示「设备名称.点位名称」：取抽屉同排序下的第一条；未绑定为空。
+	pageByProp := make(map[string]vo.ThingModelPropertyVO, len(page.Records))
+	for _, p := range page.Records {
+		pageByProp[p.ID] = p
+	}
+	if got := pageByProp[propA.ID]; got.PointDeviceName != devA.Name || got.PointName != "PP100" {
+		t.Fatalf("属性 A 绑定点位展示 = %q.%q, want %q.PP100",
+			got.PointDeviceName, got.PointName, devA.Name)
+	}
+	if got := pageByProp[propB.ID]; got.PointDeviceName != devA.Name || got.PointName != "PP102" {
+		t.Fatalf("属性 B 绑定点位展示 = %q.%q, want %q.PP102",
+			got.PointDeviceName, got.PointName, devA.Name)
+	}
+	if got := pageByProp[propC.ID]; got.PointDeviceName != "" || got.PointName != "" {
+		t.Fatalf("属性 C 未绑定，展示字段应为空: %+v", got)
+	}
 	list, err := svc.ListThingModelProperties(ctx, model.ID)
 	if err != nil {
 		t.Fatalf("list properties: %v", err)
@@ -737,7 +469,7 @@ func TestListThingModelPropertyPoints(t *testing.T) {
 	}(), enums.ThingModelPropertyNotExistsEnum.GetCode())
 }
 
-func TestDeviceAddressRejectsSecondPointForSameProperty(t *testing.T) {
+func TestDeviceAddressRejectsSecondPointForProperty(t *testing.T) {
 	db := newThingModelTestDB(t)
 	seedBindingProtocol(t, db)
 	ctx := context.Background()
@@ -746,7 +478,8 @@ func TestDeviceAddressRejectsSecondPointForSameProperty(t *testing.T) {
 	addressSvc := NewDeviceAddressService(db, nil)
 	model := seedThingModel(t, modelSvc, "m_addr_unique", "点位唯一模型", "sensor")
 	prop := seedThingModelProperty(t, modelSvc, model.ID, "temperature")
-	dev := seedBindingDevice(t, db, "addr-unique-dev", model.ID)
+	dev := seedBindingDevice(t, db, "addr-unique-dev")
+	dev2 := seedBindingDevice(t, db, "addr-unique-dev-2")
 
 	if err := addressSvc.CreateDeviceAddress(ctx, &dto.CreateDeviceAddressDTO{
 		DeviceID: dev.ID, Name: "AU100", Label: "温度一",
@@ -756,14 +489,21 @@ func TestDeviceAddressRejectsSecondPointForSameProperty(t *testing.T) {
 		t.Fatalf("bind first address: %v", err)
 	}
 
-	// 同一设备第二个点位绑同一属性 → 41021（不是 SQLite UNIQUE 原文）
+	// 同一设备第二个点位绑同一属性 → 41022（不是 SQLite UNIQUE 原文）
 	wantThingModelErrCode(t, addressSvc.CreateDeviceAddress(ctx, &dto.CreateDeviceAddressDTO{
 		DeviceID: dev.ID, Name: "AU101", Label: "温度二",
 		CommonDataType: driver.TypeFloat, RwPermission: "R", ScanFrequency: 1000,
 		PropertyID: prop.ID,
-	}), enums.ThingModelDevicePointDupEnum.GetCode())
+	}), enums.ThingModelPropertySinglePointEnum.GetCode())
 
-	// 先建一个未绑定点位，再编辑绑到同一属性 → 同样 41021
+	// 另一台设备的点位绑同一属性同样被拒：属性与点位是 1 对 1
+	wantThingModelErrCode(t, addressSvc.CreateDeviceAddress(ctx, &dto.CreateDeviceAddressDTO{
+		DeviceID: dev2.ID, Name: "AU104", Label: "温度四",
+		CommonDataType: driver.TypeFloat, RwPermission: "R", ScanFrequency: 1000,
+		PropertyID: prop.ID,
+	}), enums.ThingModelPropertySinglePointEnum.GetCode())
+
+	// 先建一个未绑定点位，再编辑绑到同一属性 → 同样 41022
 	if err := addressSvc.CreateDeviceAddress(ctx, &dto.CreateDeviceAddressDTO{
 		DeviceID: dev.ID, Name: "AU102", Label: "温度三",
 		CommonDataType: driver.TypeFloat, RwPermission: "R", ScanFrequency: 1000,
@@ -776,5 +516,130 @@ func TestDeviceAddressRejectsSecondPointForSameProperty(t *testing.T) {
 	}
 	wantThingModelErrCode(t, addressSvc.UpdateDeviceAddress(ctx, &dto.UpdateDeviceAddressDTO{
 		ID: second.ID, PropertyID: strPtr(prop.ID),
-	}), enums.ThingModelDevicePointDupEnum.GetCode())
+	}), enums.ThingModelPropertySinglePointEnum.GetCode())
+}
+
+func TestPageThingModelPointDevices(t *testing.T) {
+	db := newThingModelTestDB(t)
+	seedBindingProtocol(t, db)
+	svc := NewThingModelService(db)
+	ctx := context.Background()
+
+	devA := seedBindingDevice(t, db, "alarm-dev-a")
+	devB := seedBindingDevice(t, db, "alarm-dev-b")
+	devEmpty := seedBindingDevice(t, db, "alarm-dev-empty")
+	seedBindingAddress(t, db, devA.ID, "PD200", "float32", driver.TypeFloat, "R", "")
+	seedBindingAddress(t, db, devA.ID, "PD201", "float32", driver.TypeFloat, "R", "")
+	seedBindingAddress(t, db, devB.ID, "PD202", "float32", driver.TypeFloat, "R", "")
+	_ = devEmpty // 没有点位的设备不出现在候选里
+
+	page, err := svc.PageThingModelPointDevices(ctx, &dto.PageThingModelPointDeviceDTO{Page: 1, Size: 10})
+	if err != nil {
+		t.Fatalf("page point devices: %v", err)
+	}
+	if page.Total != 2 || len(page.Records) != 2 {
+		t.Fatalf("设备候选 = total %d / %d 条, want 2/2: %+v", page.Total, len(page.Records), page.Records)
+	}
+	counts := make(map[string]int64, len(page.Records))
+	for _, r := range page.Records {
+		counts[r.ID] = r.PointCount
+	}
+	if counts[devA.ID] != 2 || counts[devB.ID] != 1 {
+		t.Fatalf("pointCount 不符: A=%d B=%d", counts[devA.ID], counts[devB.ID])
+	}
+	if _, ok := counts[devEmpty.ID]; ok {
+		t.Fatalf("没有点位的设备不应出现在候选中")
+	}
+
+	// 关键词同时匹配名称与编码
+	filtered, err := svc.PageThingModelPointDevices(ctx, &dto.PageThingModelPointDeviceDTO{
+		Page: 1, Size: 10, Keyword: "alarm-dev-b",
+	})
+	if err != nil {
+		t.Fatalf("page point devices with keyword: %v", err)
+	}
+	if filtered.Total != 1 || len(filtered.Records) != 1 || filtered.Records[0].ID != devB.ID {
+		t.Fatalf("关键词过滤结果不符: %+v", filtered.Records)
+	}
+
+	// 分页：按名称排序，第一页是 alarm-dev-a
+	first, err := svc.PageThingModelPointDevices(ctx, &dto.PageThingModelPointDeviceDTO{Page: 1, Size: 1})
+	if err != nil {
+		t.Fatalf("page point devices size 1: %v", err)
+	}
+	if first.Total != 2 || len(first.Records) != 1 || first.Records[0].ID != devA.ID {
+		t.Fatalf("第一页应为 devA: %+v", first.Records)
+	}
+}
+
+func TestPageThingModelPointOptions(t *testing.T) {
+	db := newThingModelTestDB(t)
+	seedBindingProtocol(t, db)
+	svc := NewThingModelService(db)
+	ctx := context.Background()
+
+	model := seedThingModel(t, svc, "m_point_page", "点位分页模型", "sensor")
+	prop := seedThingModelProperty(t, svc, model.ID, "temperature")
+	dev := seedBindingDevice(t, db, "point-page-dev")
+	other := seedBindingDevice(t, db, "point-page-other")
+	bound := seedBindingAddress(t, db, dev.ID, "PAGE100", "float32", driver.TypeFloat, "R", prop.ID)
+	unbound := seedBindingAddress(t, db, dev.ID, "PAGE101", "string", driver.TypeString, "R", "")
+	pressure := seedBindingAddress(t, db, dev.ID, "PAGE102", "float32", driver.TypeFloat, "R", "")
+	if err := db.Model(&po.DeviceAddress{}).Where("id = ?", pressure.ID).
+		Update("label", "出口压力").Error; err != nil {
+		t.Fatalf("relabel address: %v", err)
+	}
+	seedBindingAddress(t, db, other.ID, "PAGE200", "float32", driver.TypeFloat, "R", "")
+
+	page, err := svc.PageThingModelPointOptions(ctx, &dto.PageThingModelPointOptionDTO{
+		DeviceID: dev.ID, Page: 1, Size: 2,
+	})
+	if err != nil {
+		t.Fatalf("page point options: %v", err)
+	}
+	if page.Total != 3 || len(page.Records) != 2 {
+		t.Fatalf("点位候选 = total %d / %d 条, want 3/2", page.Total, len(page.Records))
+	}
+	for _, r := range page.Records {
+		if r.DeviceID != dev.ID {
+			t.Fatalf("应只返回所选设备的点位: %+v", r)
+		}
+	}
+
+	// 名称/说明模糊匹配；[PAGE102] 的 label 是「出口压力」
+	byKeyword, err := svc.PageThingModelPointOptions(ctx, &dto.PageThingModelPointOptionDTO{
+		DeviceID: dev.ID, Page: 1, Size: 10, Keyword: "压力",
+	})
+	if err != nil {
+		t.Fatalf("page point options with keyword: %v", err)
+	}
+	if byKeyword.Total != 1 || len(byKeyword.Records) != 1 ||
+		byKeyword.Records[0].AddressID != pressure.ID {
+		t.Fatalf("关键词过滤结果不符: %+v", byKeyword.Records)
+	}
+
+	// 绑定信息与 kind 仍要回填（与全量接口同一份映射）
+	all, err := svc.PageThingModelPointOptions(ctx, &dto.PageThingModelPointOptionDTO{
+		DeviceID: dev.ID, Page: 1, Size: 10,
+	})
+	if err != nil {
+		t.Fatalf("page all point options: %v", err)
+	}
+	byID := make(map[string]vo.ThingModelPointOptionVO, len(all.Records))
+	for _, r := range all.Records {
+		byID[r.AddressID] = r
+	}
+	if got := byID[bound.ID]; got.Kind != "float" || got.PropertyID != prop.ID ||
+		got.PropertyName != "temperature" || got.ModelName != model.Name {
+		t.Fatalf("绑定点位信息未回填: %+v", got)
+	}
+	if got := byID[unbound.ID]; got.Kind != "string" || got.PropertyID != "" {
+		t.Fatalf("未绑定点位信息不符: %+v", got)
+	}
+
+	// deviceId 必填
+	wantThingModelErrCode(t, func() error {
+		_, err := svc.PageThingModelPointOptions(ctx, &dto.PageThingModelPointOptionDTO{Page: 1, Size: 10})
+		return err
+	}(), enums.ParamValidEnum.GetCode())
 }

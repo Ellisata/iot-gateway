@@ -16,6 +16,12 @@
 > 返回 403（业务码 `10005`），**包括清单端点**；开启必须由管理员登录后操作，
 > dsh 自己无法打开（`/agentApi/systemConfig/update` 同样被拦）。本文其余部分
 > 描述的免鉴权行为，均以该开关已开启为前提。
+>
+> **2026-12-02 更新**：用户/账号接口已**整组移出** `/agentApi` —— `/profile`、
+> `/user/password` 依赖 JWT 注入的身份（免鉴权分组里永远调不通），`/user/login`
+> 对 dsh 无用途，`users` 的增删改属于账号管理。本文中这些路径的「实测」属于
+> 2026-09-30 的快照；现行为以 [apiCatalog.md](apiCatalog.md) §0 与
+> `router/agentApiSurface.go` 为准。
 
 `backend/router/agentApiRouter.go:12-104` 把**全部领域路由整体镜像**到 `/agentApi` 前缀下：
 

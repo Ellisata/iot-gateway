@@ -14,7 +14,6 @@ import (
 
 	"github.com/Ellisata/iot-gateway-sdk/driver"
 	"github.com/apache/iotdb-client-go/client"
-	"iot-gateway/collector"
 	"iot-gateway/push"
 )
 
@@ -33,21 +32,22 @@ type iotdbRow struct {
 
 type insertBuilder struct {
 	database string
+	location *time.Location
 	rows     []iotdbRow
 	seen     map[string]struct{}
 }
 
-func newInsertBuilder(database string) *insertBuilder {
-	return &insertBuilder{database: database, seen: make(map[string]struct{})}
+func newInsertBuilder(database string, location *time.Location) *insertBuilder {
+	if location == nil {
+		location = time.Local
+	}
+	return &insertBuilder{database: database, location: location, seen: make(map[string]struct{})}
 }
 
 func (b *insertBuilder) Append(batch push.PushBatch) bool {
-	b.appendBatch(batch)
-	return true
-}
-
-func (b *insertBuilder) appendBatch(batch push.PushBatch) {
-	batchTime := collectedAtMillis(batch.CollectedAt, time.Now())
+	batchTime := collectedAtMillis(batch.CollectedAt, time.Now(), b.location)
+	candidateRows := make([]iotdbRow, 0, len(batch.Records))
+	candidateKeys := make(map[string]struct{}, len(batch.Records))
 	for _, record := range batch.Records {
 		deviceID := record.DeviceID
 		if deviceID == "" {
@@ -57,14 +57,17 @@ func (b *insertBuilder) appendBatch(batch push.PushBatch) {
 		path := seriesPath(b.database, deviceID, addressID)
 		ts := batchTime
 		if record.CollectedAt != "" {
-			ts = collectedAtMillis(record.CollectedAt, time.UnixMilli(batchTime))
+			ts = collectedAtMillis(record.CollectedAt, time.UnixMilli(batchTime), b.location)
 		}
 		key := fmt.Sprintf("%s/%d", path, ts)
-		if _, duplicate := b.seen[key]; duplicate {
+		if _, duplicate := candidateKeys[key]; duplicate {
 			continue
 		}
-		b.seen[key] = struct{}{}
-		b.rows = append(b.rows, iotdbRow{
+		if _, duplicate := b.seen[key]; duplicate {
+			return false
+		}
+		candidateKeys[key] = struct{}{}
+		candidateRows = append(candidateRows, iotdbRow{
 			Path:           path,
 			Timestamp:      ts,
 			Value:          record.Value,
@@ -75,6 +78,11 @@ func (b *insertBuilder) appendBatch(batch push.PushBatch) {
 			PropertyCode:   record.PropertyCode,
 		})
 	}
+	for key := range candidateKeys {
+		b.seen[key] = struct{}{}
+	}
+	b.rows = append(b.rows, candidateRows...)
+	return true
 }
 
 func (b *insertBuilder) Rows() int { return len(b.rows) }
@@ -91,12 +99,6 @@ func (b *insertBuilder) String() string {
 	return string(encoded)
 }
 
-func buildRows(database, collectedAt string, records []collector.CollectedRecord) []iotdbRow {
-	b := newInsertBuilder(database)
-	b.appendBatch(push.PushBatch{CollectedAt: collectedAt, Records: records})
-	return b.rows
-}
-
 func seriesPath(database, deviceID, addressID string) string {
 	return database + ".device_" + nodeWithHash(deviceID) + ".point_" + nodeWithHash(addressID)
 }
@@ -111,7 +113,10 @@ func nodeWithHash(value string) string {
 	return prefix + "_" + strconv.FormatUint(hash.Sum64(), 16)
 }
 
-func collectedAtMillis(value string, fallback time.Time) int64 {
+func collectedAtMillis(value string, fallback time.Time, location *time.Location) int64 {
+	if location == nil {
+		location = time.Local
+	}
 	value = strings.TrimSpace(value)
 	for _, layout := range []string{
 		"2006-01-02 15:04:05.000",
@@ -123,7 +128,7 @@ func collectedAtMillis(value string, fallback time.Time) int64 {
 		if layout == time.RFC3339Nano {
 			parsed, err = time.Parse(layout, value)
 		} else {
-			parsed, err = time.ParseInLocation(layout, value, time.Local)
+			parsed, err = time.ParseInLocation(layout, value, location)
 		}
 		if err == nil {
 			return parsed.UnixMilli()
@@ -166,8 +171,11 @@ func typedValue(value, kind string) (measurementValue, string, bool) {
 			return measurementValue{name: "value_bool", type_: "BOOLEAN", value: parsed}, driver.KindBool, true
 		}
 	case driver.KindUInt:
-		if parsed, err := strconv.ParseUint(value, 10, 64); err == nil && parsed <= math.MaxInt64 {
-			return measurementValue{name: "value_int", type_: "INT64", value: int64(parsed)}, driver.KindUInt, true
+		if parsed, err := strconv.ParseUint(value, 10, 64); err == nil {
+			if parsed <= math.MaxInt64 {
+				return measurementValue{name: "value_int", type_: "INT64", value: int64(parsed)}, driver.KindUInt, true
+			}
+			return measurementValue{name: "value_str", type_: "TEXT", value: value}, driver.KindUInt, true
 		}
 	case driver.KindInt:
 		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil {

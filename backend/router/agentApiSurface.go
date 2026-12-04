@@ -90,29 +90,9 @@ const surfacePath = "/__surface"
 //
 // 分组的顺序与 agentApiRouter.go 的挂载顺序一致，便于对照。
 var agentApiSurface = map[string]SurfaceEntry{
-	// ==================== 用户 ====================
-	"POST /user/login": {
-		Access: AccessRead,
-		Params: argBody(dto.LoginDTO{}, map[string]string{
-			"password": "RSA-OAEP 加密后的密文（网关公钥加密），不是明文",
-		}),
-		Note: "换取 JWT 用。dsh 走 /agentApi 不需要它" +
-			"（本分组无鉴权），保留是因为内部路由被整组镜像过来了",
-	},
-	"GET /profile":     {Access: AccessRead, Params: argNone()},
-	"GET /users":       {Access: AccessRead, Params: argQuery(dto.PageDTO{}, nil)},
-	"GET /users/:id":   {Access: AccessRead, Params: argNone()},
-	"POST /createUser": {Access: AccessWrite, Params: argBody(dto.CreateUserDTO{}, nil)},
-	"PUT /users/:id":   {Access: AccessWrite, Params: argBody(dto.UpdateUserDTO{}, nil)},
-	"PUT /user/password": {
-		Access: AccessWrite,
-		Params: argBody(dto.ChangePasswordDTO{}, map[string]string{
-			"oldPassword":     "RSA-OAEP 加密后的密文",
-			"newPassword":     "RSA-OAEP 加密后的密文，明文长度须 ≥6",
-			"confirmPassword": "RSA-OAEP 加密后的密文，须与 newPassword 一致",
-		}),
-		Note: "改的是 **JWT 令牌所属**那个用户的密码（用户名取自令牌，请求体里不带）",
-	},
+	// 用户/账号路由**整组不镜像**（/profile、/user/password 依赖 JWT 身份；
+	// login 对 dsh 无用；users 的增删改是账号管理），所以这里没有它们的分类。
+	// 理由见 agentApiRouter.go 文件头与 agentApiRoutes_test.go 的 isMirroredElsewhere。
 
 	// ==================== 设备 ====================
 	"GET /device/pageDevice": {
@@ -131,7 +111,6 @@ var agentApiSurface = map[string]SurfaceEntry{
 		Access: AccessWrite,
 		Params: argBody(dto.CreateDeviceDTO{}, map[string]string{
 			"protocolJson": "该协议的连接配置，字段结构见 /agentApi/protocol/getProtocolByName 返回的 formJson",
-			"modelId":      "可选。绑定的物模型 id（/agentApi/thingModel/listThingModels），绑定后点位才能绑定属性",
 		}),
 		Note: "成功时 data 为 null，不回新设备 id —— 要 id 须按名字回查 /device/pageDevice",
 	},
@@ -139,7 +118,6 @@ var agentApiSurface = map[string]SurfaceEntry{
 		Access: AccessWrite,
 		Params: argBody(dto.UpdateDeviceDTO{}, map[string]string{
 			"protocolJson": "不传 = 不改连接配置",
-			"modelId":      "三态：省略 = 不改，空串 = 解除绑定，非空 = 换绑；已有点位绑定属性时拒绝改变",
 			"status":       "1 启用 0 停用；省略/null = 不改",
 		}),
 	},
@@ -182,11 +160,10 @@ var agentApiSurface = map[string]SurfaceEntry{
 	"POST /deviceAddress/createDeviceAddress": {
 		Access: AccessWrite,
 		Params: argBody(dto.CreateDeviceAddressDTO{}, map[string]string{
-			"name":           "**设备地址写法**（如 %MW100、DB1.DBW100、D100），具体写法由设备的协议决定；服务端不校验写法，写坏会让这个点位永远没有值（只报「地址无效」），需改配置恢复",
+			"name":           "**设备地址写法**（如 %MW100、DB1.DBW100、D100），由设备协议决定；服务端不校验，写坏则该点位永远无值（只报「地址无效」质量报警），需改配置恢复",
 			"label":          "地址的中文说明（如「温度」「电流」）",
 			"commonDataType": "通用类型名（如 Word），服务端结合协议映射成内部类型",
 			"dataType":       "兼容旧请求的字段；新调用方应传 commonDataType，传其一即可",
-			"rwPermission":   "只接受 R / W / RW",
 			"scanFrequency":  "扫描频率（毫秒）；<=0 按默认 1000 处理",
 			"propertyId":     "可选。物模型属性 id；要求设备已绑定该属性所属模型，且 kind 一致、读写权限覆盖属性模式",
 			"groupId":        "可选。采集组 id；要求组属于同一设备。绑定后采集周期由组决定，scanFrequency 不生效",
@@ -199,7 +176,7 @@ var agentApiSurface = map[string]SurfaceEntry{
 			"label":          "**必填，且无条件覆盖** —— 不是「不传就不改」",
 			"commonDataType": "不传 = 不改；与 dataType 传其一即可",
 			"dataType":       "兼容旧请求；新调用方应传 commonDataType",
-			"rwPermission":   "只接受 R / W / RW；不传 = 不改",
+			"rwPermission":   "不传 = 不改",
 			"scanFrequency":  "毫秒；**<=0 = 不改**（与创建不同：创建时 <=0 按默认 1000 处理）",
 			"description":    "**无条件覆盖**：空串会清空描述",
 			"propertyId":     "三态：省略 = 不改，空串 = 解除绑定，非空 = 绑定；改类型/权限时也会重新校验既有绑定",
@@ -232,7 +209,7 @@ var agentApiSurface = map[string]SurfaceEntry{
 		Params: argBody(dto.BatchAssignCollectorGroupDTO{}, map[string]string{
 			"deviceId": "分配范围的前置约束：ids 必须属于这台设备才会被更新",
 			"groupId":  "目标采集组 id；**空串 = 解绑**（点位回到按 scanFrequency 采集）",
-			"ids":      "点位 id，最多 200 条；个别不存在/不属于该设备时跳过，结果里的 assigned 可能小于 requested",
+			"ids":      "点位 id；个别不存在/不属于该设备时跳过，结果里的 assigned 可能小于 requested",
 		}),
 		Note: "绑定后采集周期由组决定，点位自身的 scanFrequency 不生效",
 	},
@@ -254,7 +231,7 @@ var agentApiSurface = map[string]SurfaceEntry{
 	"POST /collectorGroup/createCollectorGroup": {
 		Access: AccessWrite,
 		Params: argBody(dto.CreateCollectorGroupDTO{}, map[string]string{
-			"intervalMs": "采集周期（毫秒，100-600000）；对绑定到该组的点位权威",
+			"intervalMs": "采集周期（毫秒）；对绑定到该组的点位权威",
 			"name":       "组名；会进入 MQTT 主题，不能含 / + #，不能是保留字 legacy",
 		}),
 	},
@@ -262,7 +239,7 @@ var agentApiSurface = map[string]SurfaceEntry{
 		Access: AccessWrite,
 		Params: argBody(dto.UpdateCollectorGroupDTO{}, map[string]string{
 			"name":        "不传/空 = 不改",
-			"intervalMs":  "<=0 = 不改；>0 时须在 100-600000 毫秒内",
+			"intervalMs":  "0 = 不改（负数会被拒绝）",
 			"description": "**无条件覆盖**：空串会清空描述",
 			"status":      "1 启用 0 停用；省略/null = 不改。停用后绑定到该组的点位不再采集",
 		}),
@@ -300,7 +277,7 @@ var agentApiSurface = map[string]SurfaceEntry{
 		Access: AccessRead,
 		Params: argQuery(dto.RecentTriggerDTO{}, map[string]string{
 			"ruleId": "按规则过滤",
-			"limit":  "1-100，默认 100",
+			"limit":  "省略按 100 处理",
 		}),
 		Note: "最近触发仅内存（重启即清空），新→旧；含实际读到的点位值",
 	},
@@ -337,23 +314,30 @@ var agentApiSurface = map[string]SurfaceEntry{
 	},
 	"GET /thingModel/getThingModelById/:id": {Access: AccessRead, Params: argNone()},
 	"GET /thingModel/listThingModels":       {Access: AccessRead, Params: argNone()},
-	"GET /thingModel/listThingModelDeviceOptions": {
-		Access: AccessRead,
-		Params: args(
-			argQueryStr("modelId", false, "可选；传了会校验模型存在，并把绑定该模型的设备排在结果最前"),
-			argQueryStr("keyword", false, "可选；模糊匹配设备名称与编码，用于远程搜索"),
-		),
-		Note: "locked=true 表示该设备已有点位绑定属性，改绑/解绑模型会被 41013 拒绝；单次最多返回 200 条，truncated=true 时提示继续输入关键字",
-	},
-	"GET /thingModel/listThingModelDevices": {
-		Access: AccessRead,
-		Params: args(argQueryStr("modelId", true, "物模型 id")),
-		Note:   "不分页；返回绑定到该模型的设备（编码/名称/协议/状态），供列表页「设备数」抽屉展示",
-	},
 	"GET /thingModel/listThingModelPointOptions": {
 		Access: AccessRead,
-		Params: args(argQueryStr("modelId", true, "物模型 id")),
-		Note:   "只返回已绑定该模型的设备下的点位；kind 由协议类型推导，无法解析时为空串；propertyId 非空表示已绑其他属性，不能抢绑",
+		Params: argNone(),
+		Note:   "返回全部设备的点位（属性与设备无绑定关系）；kind 由协议类型推导，无法解析时为空串；propertyId 非空表示已绑其他属性，不能抢绑",
+	},
+	"GET /thingModel/pageThingModelPointDevices": {
+		Access: AccessRead,
+		Params: argQuery(dto.PageThingModelPointDeviceDTO{}, map[string]string{
+			"keyword": "同时模糊匹配设备名称与编码；空 = 全部",
+		}),
+		Note: "属性绑定点位的第一级：只返回名下有点位的设备（含 pointCount）。属性与设备点位是 1 对 1",
+	},
+	"GET /thingModel/pageThingModelPointOptions": {
+		Access: AccessRead,
+		Params: argQuery(dto.PageThingModelPointOptionDTO{}, map[string]string{
+			"deviceId": "必填；该设备的点位",
+			"keyword":  "同时模糊匹配地址名与说明；空 = 全部",
+		}),
+		Note: "属性绑定点位的第二级：按设备分页返回点位候选，字段与 listThingModelPointOptions 一致",
+	},
+	"GET /thingModel/listAllThingModelProperties": {
+		Access: AccessRead,
+		Params: argNone(),
+		Note:   "跨模型返回全部属性（含 modelId/modelCode/modelName），供设备点位表单的属性下拉",
 	},
 	"GET /thingModel/importThingModelTemplate": {
 		Access: AccessRead,
@@ -368,24 +352,30 @@ var agentApiSurface = map[string]SurfaceEntry{
 	"POST /thingModel/createThingModel": {
 		Access: AccessWrite,
 		Params: argBody(dto.CreateThingModelDTO{}, map[string]string{
-			"code":      "模型标识：字母开头，仅字母数字下划线短横线；创建后不可改",
-			"category":  "固定枚举 sensor/meter/actuator/robot/plc/other；空串 = 未分类",
-			"deviceIds": "可选；创建时一并绑定这些设备（写 device.model_id），最多 200 个",
+			"code":     "模型标识：字母开头，仅字母数字下划线短横线；创建后不可改",
+			"category": "固定枚举 sensor/meter/actuator/robot/plc/other；空串 = 未分类",
 		}),
 		Note: "成功时 data 为 null，不回新模型 id —— 要 id 须按 code/name 回查分页接口",
+	},
+	"POST /thingModel/copyThingModel": {
+		Access: AccessWrite,
+		Params: argBody(dto.CopyThingModelDTO{}, map[string]string{
+			"id": "被复制的物模型 ID",
+		}),
+		Note: "只复制基础信息（标识/名称/分类/版本/描述/状态），**不复制属性**（属性与点位 1:1 绑定，" +
+			"副本沿用同一批绑定会违反约束）；标识与名称自动加 -copy 后缀并查重（-copy2…），返回 {id, code, name}",
 	},
 	"POST /thingModel/updateThingModel": {
 		Access: AccessWrite,
 		Params: argBody(dto.UpdateThingModelDTO{}, map[string]string{
-			"code":      "不传 = 不改；传了必须与原值一致（不可修改）",
-			"status":    "1 启用 0 停用；省略/null = 不改",
-			"deviceIds": "省略 = 不改绑定；空数组 = 全部解绑；非空 = 以该列表为准（最多 200 个）",
+			"code":   "不传 = 不改；传了必须与原值一致（不可修改）",
+			"status": "1 启用 0 停用；省略/null = 不改",
 		}),
 	},
 	"GET /thingModel/deleteThingModel/:id": {
 		Access: AccessWrite,
 		Params: argNone(),
-		Note:   "**用 GET 实现**。被设备绑定或其属性被点位绑定时拒绝删除",
+		Note:   "**用 GET 实现**。其属性被点位绑定时拒绝删除",
 	},
 	"GET /thingModel/listThingModelProperties": {
 		Access: AccessRead,
@@ -401,16 +391,15 @@ var agentApiSurface = map[string]SurfaceEntry{
 		Access: AccessRead,
 		Params: argQuery(dto.PageThingModelPropertyDTO{}, map[string]string{
 			"modelId": "只列该模型下的属性",
+			"keyword": "可选；同时模糊匹配属性标识符与名称",
 		}),
-		Note: "响应额外带 maxSortOrder（该模型内最大排序值），供新增属性取默认排序",
+		Note: "响应额外带 maxSortOrder（该模型内最大排序值，不随 keyword 变化），供新增属性取默认排序",
 	},
 	"POST /thingModel/createThingModelProperty": {
 		Access: AccessWrite,
 		Params: argBody(dto.CreateThingModelPropertyDTO{}, map[string]string{
 			"identifier": "属性标识符：字母开头，仅字母数字下划线；模型内唯一，创建后不可改",
-			"kind":       "六类之一：bool/int/uint/float/string/time",
-			"accessMode": "R / W / RW",
-			"addressIds": "可选；创建时一并绑定这些点位（写 device_address.property_id），最多 200 个",
+			"addressIds": "可选；创建时一并绑定**一个**点位（属性与点位 1:1），可来自任意设备",
 		}),
 	},
 	"POST /thingModel/updateThingModelProperty": {
@@ -418,7 +407,7 @@ var agentApiSurface = map[string]SurfaceEntry{
 		Params: argBody(dto.UpdateThingModelPropertyDTO{}, map[string]string{
 			"identifier": "不传 = 不改；传了必须与原值一致（不可修改）",
 			"status":     "1 启用 0 停用；省略/null = 不改",
-			"addressIds": "省略 = 不改绑定；空数组 = 全部解绑（只清 property_id）；非空 = 以该列表为准（最多 200 个）",
+			"addressIds": "省略 = 不改绑定；空数组 = 解绑（只清 property_id）；非空 = 改绑到该点位（属性与点位 1:1，最多一项，可来自任意设备）",
 		}),
 	},
 	"GET /thingModel/deleteThingModelProperty/:id": {
@@ -685,7 +674,7 @@ var agentApiSurface = map[string]SurfaceEntry{
 	"POST /mqttSubscription/batchDeleteMqttSubscriptionDevicePoint": {
 		Access: AccessWrite,
 		Params: argBody(dto.BatchDeleteMqttSubscriptionDevicePointDTO{}, map[string]string{
-			"items": "要删除的自然键对，最多 200 条；每项 {deviceId, deviceAddressId}",
+			"items": "要删除的自然键对；每项 {deviceId, deviceAddressId}",
 		}),
 		Note: "单条删除的批量版。只删 source=manual 的行；自动行与不存在的行不视为错误，" +
 			"返回值 deleted 可能小于 requested，前端据此提示少删了几条。",
@@ -704,7 +693,7 @@ var agentApiSurface = map[string]SurfaceEntry{
 		Access: AccessRead,
 		Params: argQuery(dto.RecentMqttSubscriptionMessagesDTO{}, map[string]string{
 			"id":    "订阅 ID（status 接口返回的 id；停用/未加载的订阅返回 active=false）",
-			"limit": "返回条数，省略 = 全部；最大 100",
+			"limit": "返回条数，省略 = 全部",
 		}),
 		Note: "**响应 payload 是外部 MQTT 报文原文预览（最多 2 KiB）**，可能含敏感数据；" +
 			"仅内存，每订阅保留最近 100 条，重建订阅（连接参数变化）后清空",
@@ -781,19 +770,11 @@ var agentApiSurface = map[string]SurfaceEntry{
 			"to":    "YYYY-MM-DD，含当天终点（必填）",
 			"limit": "只取前 N 名（按可用率升序）；**省略 = 不截断**（与 pointAbnormal 的默认值语义相反）",
 		}),
-		Note: "设备可靠性 KPI：可用率 / 故障段数 / 累计停机秒 / MTTR，按可用率升序（最差在前）。" +
-			"**可用率是百分数（0~100，两位小数）**，如 99.17 即 99.17%；" +
-			"downSeconds / mttrSeconds 是四舍五入的整秒（mttrSeconds 无已完成故障时为 -1）。" +
-			"名次按**取整前**的可用率定序，只有输出值取整。" +
-			"响应是 `{gatewayId, gatewayName, records[]}` —— **榜单在 records 里**，" +
-			"外层两个字段是本网关自身身份（iot_gateway），跨多台网关汇总时用它归位；" +
-			"身份行缺失时为空串，但报表照样返回。" +
-			"**口径是「报警口径」** —— 只统计去抖后落库的故障段，低于去抖阈值的抖动不计入，" +
-			"所以算出的可用率略高于真实值（这是与报警定义保持一致的有意取舍，另见 specs/alarm.md）。" +
-			"可用率分母是整窗口，**未扣除网关自身停机**（网关停机期间不轮询、不产生任何报警行），" +
-			"需要扣除的请用返回的 windowSeconds 按自己的分母重算。" +
-			"窗口内一次故障都没有的设备**不在结果里**（等价于可用率 100%），" +
-			"所以这是「最差设备排行」而不是全量设备清单。窗口上限 90 天。",
+		Note: "设备可靠性 KPI（可用率 / 故障段数 / 累计停机秒 / MTTR），按可用率升序、最差在前；" +
+			"榜单在 records 里，外层 gatewayId/gatewayName 是本网关身份（跨网关汇总时归位）。" +
+			"**可用率是 0~100 的百分数**（99.17 即 99.17%），停机/MTTR 为整秒（MTTR 无已完成故障时为 -1），名次按取整前定序。" +
+			"**口径是报警口径**：只计去抖后落库的故障段，可用率略高于真实值；分母是整窗口、不扣网关自身停机（需要时用 windowSeconds 重算）。" +
+			"窗口内无故障的设备不在结果里（这是最差排行，不是全量清单）；窗口上限 90 天，详见 specs/alarm.md",
 	},
 	"GET /alarm/pointAbnormal": {
 		Access: AccessRead,
@@ -801,17 +782,13 @@ var agentApiSurface = map[string]SurfaceEntry{
 			"deviceId": "只统计该设备下的点位；空 = 全部设备",
 			"from":     "YYYY-MM-DD，含当天起点（必填）",
 			"to":       "YYYY-MM-DD，含当天终点（必填）",
-			"limit":    "top-N 条数，默认 20，上限 500",
+			"limit":    "top-N 条数；省略按 20 处理",
 		}),
-		Note: "点位异常 top-N（按异常段数降序）。" +
-			"响应是 `{gatewayId, gatewayName, records[]}`，与 deviceReliability 同形：" +
-			"**榜单在 records 里**，外层是本网关自身身份（跨网关汇总时用它归位）。" +
-			"qualityEpisodes 与 thresholdEpisodes " +
-			"**分开计数，不要合并成一个「非正常次数」** —— 前者要找运维（地址/解析问题），" +
-			"后者可能只是工艺波动。targetName 是「设备名.点位名」拼串，**直接展示用，不要拆**" +
+		Note: "点位异常 top-N，按异常段数降序；榜单在 records 里，响应与 deviceReliability 同形（外层为本网关身份）。" +
+			"qualityEpisodes 与 thresholdEpisodes **分开计数，不要合并** —— 前者要找运维（地址/解析问题），" +
+			"后者可能只是工艺波动。targetName 是「设备名.点位名」拼串，**直接展示、不要拆**" +
 			"（名字含点号时会歧义），分组与过滤请用 deviceId。" +
-			"排序**不是速率**：采样频率高的点位在抖动时更容易上榜（永久性坏点不受影响）。" +
-			"窗口上限 90 天。",
+			"排序不是速率：高频采样点位更易上榜；窗口上限 90 天。详见 specs/alarm.md",
 	},
 	"GET /alarmWebhook/pageAlarmWebhook": {
 		Access: AccessRead,
@@ -994,14 +971,13 @@ var agentApiSurface = map[string]SurfaceEntry{
 			"deviceId": "要扫描的设备。**只收 id，不收连接配置** —— protocolJson 由服务端从 device 行读取",
 			"options":  "扫描选项，形状由该协议的 pointFormJson 定义，原样透传给插件",
 		}),
-		Note: "**同步阻塞**，最长约 7s（网关侧硬钳）。且复用该设备的采集会话，" +
-			"期间会占住会话锁 —— 6 条 probe 里唯一会干扰正在跑的采集的一条。" +
-			"dsh 侧 HTTP 超时必须 > 8s",
+		Note: "**同步阻塞**，最长约 7s（网关侧硬钳），复用该设备的采集会话并占住会话锁 —— " +
+			"本组 probe 里唯一会干扰正在跑的采集的一条；**dsh 侧 HTTP 超时必须 > 8s**",
 	},
 	"POST /deviceScan/createAddresses": {
 		Access: AccessWrite,
 		Params: argBody(dto.CreateAddressesFromScanDTO{}, map[string]string{
-			"items.name":           "设备地址写法；写坏会让这个点位永远没有值（只报「地址无效」）",
+			"items.name":           "设备地址写法；写坏则该点位永远无值（只报「地址无效」质量报警）",
 			"items.label":          "留空时服务端兜底为 name",
 			"items.commonDataType": "通用类型名（如 Word）",
 			"items.rwPermission":   "R / W / RW",
@@ -1048,7 +1024,7 @@ var agentApiSurface = map[string]SurfaceEntry{
 
 // AgentApiSurface 返回排序后的接口清单，供 dsh 消费。
 //
-// Confirm 在此统一推导（read 之外都要确认），不放进表里：一处规则好过 83 处抄写。
+// Confirm 在此统一推导（read 之外都要确认），不放进表里：一处规则好过逐条抄写。
 // 路径参数同样在此从路由串导出，不写进表 —— 路径串本身就是真源。
 func AgentApiSurface() []SurfaceRoute {
 	out := make([]SurfaceRoute, 0, len(agentApiSurface))

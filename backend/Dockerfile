@@ -43,9 +43,10 @@ ENV GOPROXY=https://goproxy.cn,direct
 #   drivers.txt      要打包的驱动目录名（每行一个）
 COPY drivers.version drivers.txt ./
 
-# 先复制模块清单,利用层缓存。SDK 与 testkit 都是已发布的 Go module，
+# 先复制模块清单,利用层缓存。SDK / testkit / tsdb 都是已发布的 Go module，
 # 由 GOPROXY 按 go.mod 的版本拉取。
 COPY backend/go.mod backend/go.sum ./
+
 RUN go mod download
 
 COPY backend/ ./

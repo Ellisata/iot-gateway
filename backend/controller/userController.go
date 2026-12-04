@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"iot-gateway/appError"
+	"iot-gateway/enums"
 	"iot-gateway/model/dto"
 	"iot-gateway/response"
 	"iot-gateway/service"
@@ -99,10 +100,23 @@ func (ctr *UserController) PageUser(c *gin.Context) {
 }
 
 // GetProfile 获取当前用户信息
+//
+// 用户 id 来自 AuthMiddleware 注入的 JWT 声明。**/agentApi 镜像不经过认证**，
+// 走这条路径时上下文里没有 userId —— 直接断言会 panic 并被 Recovery 兜成 500。
+// 所以这里先判空，返回与「没有有效令牌」一致的业务错误。
 func (ctr *UserController) GetProfile(c *gin.Context) {
 	ctx := c.Request.Context()
 	userId, _ := c.Get("userId")
-	data, err := ctr.userService.GetUser(ctx, userId.(string))
+	uid, ok := userId.(string)
+	if !ok || uid == "" {
+		c.JSON(200, appError.HandleErrorCtx(ctx, appError.NewAppErrorCtx(
+			enums.TokenInvalidErr.GetCode(),
+			enums.TokenInvalidErr.GetMessage(),
+			enums.TokenInvalidErr.GetMsgKey(),
+		)))
+		return
+	}
+	data, err := ctr.userService.GetUser(ctx, uid)
 	if err != nil {
 		c.JSON(200, appError.HandleErrorCtx(ctx, err))
 		return

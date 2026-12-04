@@ -5,8 +5,7 @@ package vo
 
 // ThingModelVO 物模型响应。
 //
-// PropertyCount / DeviceCount 是列表页需要的派生计数，不落库：前者是模型下
-// 属性数，后者是绑定到该模型的设备数（device.model_id）。
+// PropertyCount 是列表页需要的派生计数，不落库：模型下的属性数。
 type ThingModelVO struct {
 	ID            string `json:"id"`
 	Code          string `json:"code"`
@@ -16,12 +15,18 @@ type ThingModelVO struct {
 	Description   string `json:"description"`
 	Status        int    `json:"status"`
 	PropertyCount int64  `json:"propertyCount"`
-	DeviceCount   int64  `json:"deviceCount"`
 	CreatedAt     string `json:"createdAt"`
 	UpdatedAt     string `json:"updatedAt"`
 }
 
-// ThingModelOptionVO 物模型下拉选项（设备绑定用）。
+// ThingModelCopyVO 复制物模型的结果，供前端提示副本名称并定位到新行。
+type ThingModelCopyVO struct {
+	ID   string `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// ThingModelOptionVO 物模型下拉选项。
 type ThingModelOptionVO struct {
 	ID     string `json:"id"`
 	Code   string `json:"code"`
@@ -29,41 +34,21 @@ type ThingModelOptionVO struct {
 	Status int    `json:"status"`
 }
 
-// ThingModelDeviceOptionVO 物模型绑定设备下拉选项。
+// ThingModelPropertyOptionVO 跨模型的属性下拉选项（设备点位绑定属性用）。
 //
-// Locked 表示该设备已有点位绑定属性：此时改绑/解绑设备会被服务层以 41013
-// 拒绝，前端据此置灰并说明原因。
-type ThingModelDeviceOptionVO struct {
-	ID        string `json:"id"`
-	Code      string `json:"code"`
-	Name      string `json:"name"`
-	ModelID   string `json:"modelId"`
-	ModelName string `json:"modelName"`
-	Locked    bool   `json:"locked"`
-	Status    int    `json:"status"`
-}
-
-// ThingModelBoundDeviceVO 物模型列表「设备数」抽屉里的已绑定设备。
-//
-// 与设备候选分开：这里只回答“谁绑了我”，不需要可选性判断，
-// 但需要协议名，方便运维认出设备类型。
-type ThingModelBoundDeviceVO struct {
-	ID           string `json:"id"`
-	Code         string `json:"code"`
-	Name         string `json:"name"`
-	ProtocolID   string `json:"protocolId"`
-	ProtocolName string `json:"protocolName"`
-	Status       int    `json:"status"`
-}
-
-// ThingModelDeviceOptionPageVO 设备候选的远程搜索结果。
-//
-// Keyword 搜索有上限（见 service.thingModelDeviceOptionLimit）；命中更多时
-// Truncated 为 true，前端据此提示“继续输入更精确的关键字”。不分页是刻意的：
-// 下拉候选只服务于“找到并勾选”，翻页会把选择动作切成两段。
-type ThingModelDeviceOptionPageVO struct {
-	Records   []ThingModelDeviceOptionVO `json:"records"`
-	Truncated bool                       `json:"truncated"`
+// 点位可直接绑定任意模型下的属性，因此下拉必须带上模型标识与名称，
+// 否则不同模型里同名的 identifier 在选项里无法区分。
+type ThingModelPropertyOptionVO struct {
+	ID         string `json:"id"`
+	ModelID    string `json:"modelId"`
+	ModelCode  string `json:"modelCode"`
+	ModelName  string `json:"modelName"`
+	Identifier string `json:"identifier"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	AccessMode string `json:"accessMode"`
+	Unit       string `json:"unit"`
+	Status     int    `json:"status"`
 }
 
 // ThingModelPointOptionVO 属性绑定点位下拉选项。
@@ -71,6 +56,8 @@ type ThingModelDeviceOptionPageVO struct {
 // Kind 由设备协议名 + 点位内部数据类型经 driver 类型注册表推导；协议未加载
 // 或类型无法识别时为空串（前端据此禁用，因为无法自证与属性兼容）。
 // PropertyID 非空表示该点位已绑定属性；不等于当前属性时不能被抢绑。
+// 属性标识只在物模型内唯一，因此带上 ModelName：候选列表里不同模型可以有
+// 同名属性，只显示属性名会让「已绑定属性」指向不明。
 type ThingModelPointOptionVO struct {
 	AddressID          string `json:"addressId"`
 	DeviceID           string `json:"deviceId"`
@@ -85,7 +72,21 @@ type ThingModelPointOptionVO struct {
 	PropertyID         string `json:"propertyId"`
 	PropertyIdentifier string `json:"propertyIdentifier"`
 	PropertyName       string `json:"propertyName"`
+	ModelID            string `json:"modelId"`
+	ModelName          string `json:"modelName"`
 	Status             int    `json:"status"`
+}
+
+// ThingModelPointDeviceVO 属性绑定点位时的设备候选。
+//
+// PointCount 是设备名下的点位数；候选只包含至少有一个点位的设备，
+// 因此它最小为 1。
+type ThingModelPointDeviceVO struct {
+	ID         string `json:"id"`
+	Code       string `json:"code"`
+	Name       string `json:"name"`
+	Status     int    `json:"status"`
+	PointCount int64  `json:"pointCount"`
 }
 
 // ThingModelPropertyPageVO 物模型属性分页响应。
@@ -114,9 +115,15 @@ type ThingModelPropertyVO struct {
 	SortOrder   int    `json:"sortOrder"`
 	Status      int    `json:"status"`
 	// PointCount 绑定到该属性的设备点位数（device_address.property_id 计数）。
-	PointCount int64  `json:"pointCount"`
-	CreatedAt  string `json:"createdAt"`
-	UpdatedAt  string `json:"updatedAt"`
+	// 属性与点位是 1 对 1，正常为 0 或 1；大于 1 只出现在存量数据里，
+	// 保存时会收敛成一条。
+	PointCount int64 `json:"pointCount"`
+	// PointDeviceName / PointName 绑定点位所属设备名与点位名，列表页直接展示
+	// 「设备名称.点位名称」，省掉逐行再查一轮。未绑定时为空串。
+	PointDeviceName string `json:"pointDeviceName"`
+	PointName       string `json:"pointName"`
+	CreatedAt       string `json:"createdAt"`
+	UpdatedAt       string `json:"updatedAt"`
 }
 
 // ThingModelPropertyPointVO 绑定到某属性的设备点位（属性抽屉「点位数」用）。

@@ -31,6 +31,10 @@
 | v1.18 | 2026-11-15 | Added: collector group list (4.16.2) — collector group IDs/codes/names across devices, for the management platform's push channel "collector group subscription" selector (`config.groupIds` are gateway-local keys) | - |
 | v1.19 | 2026-11-15 | Added: outbound mapping preview (4.16.8) — encode `mapping-json` / `script` against a fixed sample batch, for the management platform's visual mapping editor. Encoding only; nothing is sent or persisted | - |
 | v1.20 | 2026-11-16 | Added: push channel runtime status (4.22) — in-memory snapshot of the push engine with connection state, queue/spool depth, publish/write counters, last success and last error, for the management platform to aggregate per gateway. Read-only, does not touch downstreams; counters reset on restart | - |
+| v1.21 | 2026-11-21 | Point objects gain the bound thing-model property (`propertyId`/`propertyIdentifier`/`propertyName`/`propertyModelId`/`propertyModelName`, effective in both 4.4 and 4.5); all empty strings when no property is bound | - |
+| v1.22 | 2026-11-21 | 4.3 batch address labels gains the same five thing-model property fields, so all three read-only point endpoints use the same field set | - |
+| v1.23 | 2026-11-25 | A thing-model property's `kind` is now optional and descriptive only: it no longer participates in point binding validation and can be changed after binding; once bound to a point only `accessMode` remains locked (`41018`) | - |
+| v1.24 | 2026-11-27 | Added: push channel recent messages (4.23) — in-memory ring buffer of the push engine, latest 100 records per channel with a 2 KiB payload preview, for the management platform's channel monitor. Read-only, does not touch downstreams; cleared on restart / hot reload | - |
 
 ## Compatibility Commitment
 
@@ -281,6 +285,11 @@ Content-Type: application/json
 | deviceId | string | Owning device ID |
 | deviceName | string | Owning device name; empty string `""` if the device has been deleted |
 | label | string | Address label (human-readable description of the address name, e.g. "temperature", "current") |
+| propertyId | string | ID of the bound thing-model property; **empty string when unbound** |
+| propertyIdentifier | string | Property identifier (e.g. `temperature`); empty string when unbound |
+| propertyName | string | Property display name; empty string when unbound |
+| propertyModelId | string | ID of the thing model that owns the property; empty string when unbound |
+| propertyModelName | string | Name of the thing model that owns the property; empty string when unbound |
 
 > Notes:
 > - The return order matches the order of the given `addressIds`;
@@ -301,8 +310,16 @@ curl -X POST -H "X-Api-Key: your-app-key" -H "Content-Type: application/json" \
   "msg": "success",
   "isSuccess": true,
   "data": [
-    { "id": "f6e5d4c3b2a1", "deviceId": "a1b2c3d4e5f6", "deviceName": "PLC-01", "label": "Furnace temperature" },
-    { "id": "0e9d8c7b6a5f", "deviceId": "a1b2c3d4e5f6", "deviceName": "PLC-01", "label": "Spindle current" }
+    {
+      "id": "f6e5d4c3b2a1", "deviceId": "a1b2c3d4e5f6", "deviceName": "PLC-01", "label": "Furnace temperature",
+      "propertyId": "9b1c2d3e4f5a", "propertyIdentifier": "temperature", "propertyName": "Furnace temperature",
+      "propertyModelId": "7a8b9c0d1e2f", "propertyModelName": "Temp & humidity sensor"
+    },
+    {
+      "id": "0e9d8c7b6a5f", "deviceId": "a1b2c3d4e5f6", "deviceName": "PLC-01", "label": "Spindle current",
+      "propertyId": "", "propertyIdentifier": "", "propertyName": "",
+      "propertyModelId": "", "propertyModelName": ""
+    }
   ],
   "serverTime": "2026-09-07 10:35:00"
 }
@@ -333,6 +350,11 @@ GET /openApi/deviceAddress/page
 | deviceId | string | Owning device ID |
 | name | string | Address name |
 | label | string | Human-readable description of the name (e.g. "temperature", "current") |
+| propertyId | string | ID of the bound thing-model property; **empty string when unbound** |
+| propertyIdentifier | string | Property identifier (e.g. `temperature`); empty string when unbound |
+| propertyName | string | Property display name; empty string when unbound |
+| propertyModelId | string | ID of the thing model that owns the property; empty string when unbound |
+| propertyModelName | string | Name of the thing model that owns the property (e.g. "Temp & humidity sensor"); empty string when unbound. Property identifiers are unique only within a model — use this to disambiguate same-named properties across models |
 | commonDataType | string | Common data type name (as displayed in the admin console) |
 | dataType | string | Protocol-internal data type name (e.g. `modbus.bool`, `s7.int16`), used by the driver for decoding |
 | rwPermission | string | Read/write permission: `R`=read-only, `W`=write-only, `RW`=read-write |
@@ -364,6 +386,11 @@ curl -H "X-Api-Key: your-app-key" \
         "deviceId": "a1b2c3d4e5f6",
         "name": "D100/temperature",
         "label": "Furnace temperature",
+        "propertyId": "9b1c2d3e4f5a",
+        "propertyIdentifier": "temperature",
+        "propertyName": "Furnace temperature",
+        "propertyModelId": "7a8b9c0d1e2f",
+        "propertyModelName": "Temp & humidity sensor",
         "commonDataType": "float32",
         "dataType": "modbus.float32",
         "rwPermission": "R",
@@ -415,6 +442,11 @@ GET /openApi/device/sync
 | addresses[].deviceId | string | Owning device ID |
 | addresses[].name | string | Address name (the device address notation, e.g. `%MW100`) |
 | addresses[].label | string | Human-readable name (e.g. "temperature", "current") |
+| addresses[].propertyId | string | ID of the bound thing-model property; **empty string when unbound** |
+| addresses[].propertyIdentifier | string | Property identifier (e.g. `temperature`); empty string when unbound |
+| addresses[].propertyName | string | Property display name; empty string when unbound |
+| addresses[].propertyModelId | string | ID of the thing model that owns the property; empty string when unbound |
+| addresses[].propertyModelName | string | Name of the thing model that owns the property; empty string when unbound |
 | addresses[].commonDataType | string | Common data type name |
 | addresses[].dataType | string | Protocol-internal data type name (e.g. `modbus.float32`) |
 | addresses[].rwPermission | string | `R` / `W` / `RW` |
@@ -1891,7 +1923,7 @@ No request parameters. `data` is an array (`[]` when there are no channels); eac
 | ----- | ---- | ----------- |
 | `id` | string | Channel primary key |
 | `name` | string | Channel name |
-| `type` | string | Channel type (mqtt / http / kafka / tdengine-v3 / influxdb-v3 / iotdb-tree / opcua …) |
+| `type` | string | Channel type (mqtt / http / kafka / tdengine-v3 / influxdb-v3 / opcua …) |
 | `running` | bool | Whether the runtime instance is started in the engine |
 | `connected` | bool | Whether the downstream connection is healthy (semantics vary by channel; for MQTT it means connected to the broker) |
 | `broker` | string | Connection target (e.g. MQTT broker address) |
@@ -1908,6 +1940,51 @@ No request parameters. `data` is an array (`[]` when there are no channels); eac
 
 - `running=true, connected=false` usually means the downstream is unreachable and the gateway keeps retrying;
 - Channels disabled or invalid on the gateway **do not appear in the array**; callers should display them as "not running";
+- Older gateways do not expose this endpoint and return 404; callers should prompt an upgrade.
+
+### 4.23 Push Channel Recent Messages (management platform channel monitor)
+
+> Read-only. Returns the push engine's **in-memory ring buffer**: each channel keeps
+> the latest 100 push records, the payload is a 2 KiB preview only, and records are
+> cleared on gateway restart / hot reload. It does not read the time-series store or
+> touch downstream systems. Payloads may contain collected data; like 4.22, this
+> endpoint should only be exposed to a trusted management platform.
+
+```
+GET /openApi/pushChannel/recentMessages?channelId=<channel id>&limit=<count>
+```
+
+| Parameter | Type | Required | Description |
+| --------- | ---- | -------- | ----------- |
+| `channelId` | string | Yes | Channel primary key, as returned in 4.22 `/openApi/pushChannel/status` |
+| `limit` | int | No | Maximum number of records (1~100); omitted = return the whole buffer |
+
+`data` is an object:
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `active` | bool | Whether the channel is currently in the push engine; `false` means disabled or being hot-reloaded |
+| `messages` | array | Recent records (newest first); `[]` when none |
+
+Fields of each `messages[]` item:
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `seq` | uint | Monotonically increasing sequence number, for a stable list key |
+| `time` | string | Publish completion time with millisecond precision, e.g. `2026-11-27 10:00:00.123` |
+| `target` | string | Target description (MQTT topic, HTTP URL, database / measurement, etc.) |
+| `deviceCode` | string | Device code for message channels; may be empty for aggregated time-series writes |
+| `groupCode` | string | Collector group code; empty when ungrouped or not a message channel |
+| `records` | int | Records in this delivery (time-series = written rows, OPC UA = updated points) |
+| `statusCode` | int | HTTP status code; always `0` for backends without that concept |
+| `durationMs` | int | Delivery duration in milliseconds |
+| `size` | int | Raw payload size in bytes (`payload` is only a preview) |
+| `payload` | string | Payload preview up to 2 KiB; for OPC UA it is a point=value preview |
+| `truncated` | bool | Whether `payload` was truncated |
+| `error` | string | Failure reason (empty = success) |
+| `fromDrain` | bool | Whether this record was replayed from the offline spool |
+
+- When the channel is not in the engine the response is `active=false` with `messages=[]`, **not 404**; callers should show "not running";
 - Older gateways do not expose this endpoint and return 404; callers should prompt an upgrade.
 
 ## 5. Error Code Reference

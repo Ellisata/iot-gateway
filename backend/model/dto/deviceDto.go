@@ -14,9 +14,7 @@ type CreateDeviceDTO struct {
 	Name         string          `json:"name" binding:"required,min=1,max=100"`
 	ProtocolID   string          `json:"protocolId" binding:"required"`
 	ProtocolJSON json.RawMessage `json:"protocolJson" binding:"required"`
-	// ModelID 绑定的物模型 id，空串 = 未绑定。模型必须存在且启用。
-	ModelID     string `json:"modelId"`
-	Description string `json:"description"`
+	Description  string          `json:"description"`
 }
 
 // UpdateDeviceDTO 更新设备请求
@@ -27,12 +25,8 @@ type UpdateDeviceDTO struct {
 	Name         string          `json:"name"`
 	ProtocolID   string          `json:"protocolId"`
 	ProtocolJSON json.RawMessage `json:"protocolJson"`
-	// ModelID 三态：省略 = 不改；空串 = 解除绑定；非空 = 绑定到该模型。
-	// 用指针是因为平铺 string 下「没传」与「传空」都解码成零值，
-	// 旧客户端不带该字段时会被静默解绑。
-	ModelID     *string `json:"modelId"`
-	Description string  `json:"description"`
-	Status      *int    `json:"status"`
+	Description  string          `json:"description"`
+	Status       *int            `json:"status"`
 }
 
 // TestDeviceConnectionDTO 测试设备连接请求
@@ -76,10 +70,16 @@ type CreateDeviceAddressDTO struct {
 	Label          string `json:"label" binding:"required,min=1,max=100"` // 地址 name 的中文说明（如温度、电流）
 	CommonDataType string `json:"commonDataType"`
 	DataType       string `json:"dataType"` // 兼容旧请求，服务端映射后覆盖
-	RwPermission   string `json:"rwPermission" binding:"required,oneof=R W RW"`
-	ScanFrequency  int    `json:"scanFrequency"`
+	// ByteOrderLayout 点位级字节/字排列布局：空串 = 跟随设备配置；非空须是
+	// 当前数据类型宽度对应的布局名（16 位 ABCD/BADC，32 位 ABCD/CDAB/BADC/DCBA，
+	// 64 位 ABCDEFGH/CDABGHEF/BADCFEHG/HGFEDCBA/GHEFCDAB/DCBAHGFE；Modbus 字符串
+	// 只有 ABCD/BADC）。另外只有实现了该能力的协议（Modbus、欧姆龙 FINS）接受
+	// 非空值，FINS 字符串/bool/8 位类型/位地址只能跟随设备。
+	ByteOrderLayout string `json:"byteOrderLayout"`
+	RwPermission    string `json:"rwPermission" binding:"required,oneof=R W RW"`
+	ScanFrequency   int    `json:"scanFrequency"`
 	// PropertyID 绑定的物模型属性 id，空串 = 未绑定。
-	// 绑定时校验：设备已绑定该属性所属模型、kind 一致、读写权限覆盖。
+	// 绑定时校验：属性存在且启用、kind 一致、读写权限覆盖；属性可来自任意模型。
 	PropertyID string `json:"propertyId"`
 	// GroupID 绑定的采集组 id，空串 = 不分组（按 scanFrequency 采集）。
 	// 绑定时校验组属于同一设备；绑定后采集周期由组决定，scanFrequency 不生效。
@@ -101,8 +101,12 @@ type UpdateDeviceAddressDTO struct {
 	Label          string `json:"label" binding:"required,min=1,max=100"` // 地址 name 的中文说明（如温度、电流）
 	CommonDataType string `json:"commonDataType"`
 	DataType       string `json:"dataType"` // 兼容旧请求，服务端映射后覆盖
-	RwPermission   string `json:"rwPermission"`
-	ScanFrequency  int    `json:"scanFrequency"`
+	// ByteOrderLayout 三态：省略 = 不动；空串 = 清空覆写（回到跟随设备）；
+	// 非空 = 覆写。表单始终整份提交，故正常路径不会落到"省略"分支。
+	ByteOrderLayout *string `json:"byteOrderLayout"`
+	// RwPermission 与创建接口同枚举：空串 = 不改，显式值必须是 R / W / RW。
+	RwPermission  string `json:"rwPermission" binding:"omitempty,oneof=R W RW"`
+	ScanFrequency int    `json:"scanFrequency"`
 	// PropertyID 三态：省略 = 不改；空串 = 解除绑定；非空 = 绑定到该属性。
 	PropertyID *string `json:"propertyId"`
 	// GroupID 三态：省略 = 不改；空串 = 解绑（回到 scanFrequency）；非空 = 绑到该组。

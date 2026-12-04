@@ -27,6 +27,7 @@ import (
 	"iot-gateway/push"
 	// 推送通道子包空导入：触发各通道 init 注册；新增通道在此追加。
 	_ "iot-gateway/push/influxdb/v3"
+	_ "iot-gateway/push/iotdb/v2"
 	_ "iot-gateway/push/iotdb/tree"
 	_ "iot-gateway/push/mqtt"
 	_ "iot-gateway/push/opcuaserver"
@@ -273,6 +274,6 @@ func ProvideRouteOptions(
 		// 出厂关闭**，由运行期开关 agentApi.enabled 控制）。
 		// 刻意放在最后 —— 它复用同一批 controller，与前面各 With* 无顺序依赖。
 		// 风险与暴露清单见 router/agentApiRouter.go。
-		router.WithAgentApiRoutes(rcfg, uc, dc, ac, cgc, trc, tmc, cc, rc, pc, pc2, pcf, msc, pus, ac2, awc, awfc, lc, oasc, gc, plc, dsc, scc, dbc, ctrl),
+		router.WithAgentApiRoutes(rcfg, dc, ac, cgc, trc, tmc, cc, rc, pc, pc2, pcf, msc, pus, ac2, awc, awfc, lc, oasc, gc, plc, dsc, scc, dbc, ctrl),
 	}
 }

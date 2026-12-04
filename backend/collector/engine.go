@@ -269,11 +269,6 @@ func (e *Engine) loadConfigChecksum() uint64 {
 		io.WriteString(h, d.ProtocolID)
 		io.WriteString(h, "|")
 		io.WriteString(h, d.ProtocolJSON)
-		io.WriteString(h, "|")
-		// 物模型绑定参与校验和：任务构建时按 model_id 解析物模型编码并落到采集记录
-		// （见 loadThingModelCodes），改绑定必须重建任务才会生效。
-		// 模型编码本身创建后不可修改（ThingModelService），故不并入哈希。
-		io.WriteString(h, d.ModelID)
 		io.WriteString(h, "\n")
 	}
 
@@ -311,7 +306,41 @@ func (e *Engine) loadConfigChecksum() uint64 {
 		io.WriteString(h, "|")
 		// 工程量变换在任务构建期编译、采集侧执行，改它必须重建任务才会生效。
 		io.WriteString(h, a.TransformJSON)
+		io.WriteString(h, "|")
+		// 点位级布局同理：驱动解码用的是**任务构建期**那一份
+		// po.DeviceAddress。不参与校验和的话，只改布局不会触发热加载，
+		// 采集侧会一直按旧布局（通常回落到设备级）解码 —— 表现为"改了没生效"。
+		io.WriteString(h, a.ByteOrderLayout)
 		io.WriteString(h, "\n")
+	}
+
+	// 属性标识符随记录下发（CollectedRecord.PropertyCode）。改名不改变点位绑定，
+	// device_address 表里看不出变化 —— 必须单独纳入校验和，否则任务不会重建，
+	// 推送/订阅里会一直带着旧编码。只看被活跃点位引用的属性，未绑定的属性改名
+	// 不影响采集记录，不必触发重载。
+	propIDs := make(map[string]struct{})
+	for _, a := range addrs {
+		if a.PropertyID != "" {
+			propIDs[a.PropertyID] = struct{}{}
+		}
+	}
+	if len(propIDs) > 0 {
+		ids := make([]string, 0, len(propIDs))
+		for id := range propIDs {
+			ids = append(ids, id)
+		}
+		var props []po.ThingModelProperty
+		if err := e.db.Model(&po.ThingModelProperty{}).
+			Select("id", "identifier").Where("id IN ?", ids).Order("id").Find(&props).Error; err != nil {
+			logger.Warn("collector: load thing model properties for checksum failed: %v", err)
+		} else {
+			for _, p := range props {
+				io.WriteString(h, p.ID)
+				io.WriteString(h, "|")
+				io.WriteString(h, p.Identifier)
+				io.WriteString(h, "\n")
+			}
+		}
 	}
 
 	// 采集组全表参与校验和（含停用组）：组改名/改周期/启停都必须触发热加载，

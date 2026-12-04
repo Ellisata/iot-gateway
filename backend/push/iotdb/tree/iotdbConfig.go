@@ -13,7 +13,7 @@ import (
 
 const (
 	defaultPort            = 6667
-	defaultDatabase        = "root.dbeco"
+	defaultDatabase        = "root.gateway"
 	defaultBatchWorkers    = 1
 	maxBatchWorkers        = 32
 	defaultBatchRows       = 1000
@@ -37,6 +37,7 @@ type iotdbConfig struct {
 	TimeZone        string    `json:"timeZone"`
 
 	safeDatabase string
+	location     *time.Location
 }
 
 func parseConfig(raw string) (*iotdbConfig, error) {
@@ -69,6 +70,10 @@ func parseConfig(raw string) (*iotdbConfig, error) {
 	}
 	if cfg.TimeZone == "" {
 		cfg.TimeZone = "Asia/Shanghai"
+	}
+	cfg.location, err = time.LoadLocation(cfg.TimeZone)
+	if err != nil {
+		return nil, fmt.Errorf("iotdb: invalid time zone %q: %w", cfg.TimeZone, err)
 	}
 	return &cfg, nil
 }
@@ -130,13 +135,26 @@ func sanitizeDatabase(database string) (string, error) {
 		return "", fmt.Errorf("iotdb: database must be a path below root")
 	}
 	parts := strings.Split(database, ".")
-	for i, part := range parts {
-		if part == "" {
-			return "", fmt.Errorf("iotdb: database path contains an empty node")
+	for _, part := range parts {
+		if !validDatabaseNode(part) {
+			return "", fmt.Errorf("iotdb: database path contains an invalid node %q", part)
 		}
-		parts[i] = sanitizeNode(part)
 	}
 	return "root." + strings.Join(parts, "."), nil
+}
+
+func validDatabaseNode(value string) bool {
+	if value == "" {
+		return false
+	}
+	for index, character := range value {
+		validLetter := character == '_' || character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
+		validDigit := character >= '0' && character <= '9'
+		if !validLetter && (!validDigit || index == 0) {
+			return false
+		}
+	}
+	return true
 }
 
 func sanitizeNode(value string) string {

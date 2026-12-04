@@ -81,11 +81,12 @@ func (s *DeviceAddressService) CreateDeviceAddress(ctx context.Context, req *dto
 		return err
 	}
 
-	// 物模型属性绑定：设备必须绑定该属性所属模型，且 kind/读写权限兼容。
-	if err := s.validatePropertyBinding(ctx, device, req.PropertyID, protocolName, internal, req.RwPermission, false); err != nil {
+	// 物模型属性绑定：属性存在，且点位读写权限覆盖属性读写模式（与设备所属模型无关）。
+	// 数据类型只是属性的说明，不参与绑定校验。
+	if err := s.validatePropertyBinding(ctx, req.PropertyID, req.RwPermission, false); err != nil {
 		return err
 	}
-	if err := ensureDevicePropertyUnique(ctx, db, req.DeviceID, req.PropertyID, ""); err != nil {
+	if err := ensurePropertySinglePoint(ctx, db, req.PropertyID, ""); err != nil {
 		return err
 	}
 
@@ -112,6 +113,13 @@ func (s *DeviceAddressService) CreateDeviceAddress(ctx context.Context, req *dto
 		return err
 	}
 
+	// 点位级布局：空串表示跟随设备配置，非空按**值宽度**校验（16/32/64 位各有
+	// 自己的一组布局名，字符串只支持寄存器内字节交换）。
+	byteOrderLayout, err := s.normalizeAddressLayout(req.ByteOrderLayout, protocolName, internal)
+	if err != nil {
+		return err
+	}
+
 	now := time.Now().Format("2006-01-02 15:04:05")
 	addr := &po.DeviceAddress{
 		DeviceID:         req.DeviceID,
@@ -119,6 +127,7 @@ func (s *DeviceAddressService) CreateDeviceAddress(ctx context.Context, req *dto
 		Label:            req.Label,
 		CommonDataType:   common,
 		DataType:         internal,
+		ByteOrderLayout:  byteOrderLayout,
 		RwPermission:     req.RwPermission,
 		PropertyID:       strings.TrimSpace(req.PropertyID),
 		GroupID:          groupID,
@@ -142,6 +151,151 @@ func (s *DeviceAddressService) CreateDeviceAddress(ctx context.Context, req *dto
 	return nil
 }
 
+// addressLayoutsBySize 各值宽度支持的布局名，与驱动
+// iot-gateway-drivers/internal/layout 的排列表一一对应（Modbus 与 FINS 共用）。
+// size 0 代表 string（动态长度，只支持字内字节交换）。
+//
+// **按宽度分组是刻意的**：把 32 位的 BADC 套到 8 字节会得到 FEHGBADC 这种
+// 没有任何厂商使用的排列，而 64 位常见的「字顺序整体反转」（GHEFCDAB）与
+// 「字内交换 + 相邻字对交换」（DCBAHGFE）都要能表达。布局名写清楚排列本身，
+// 宽度决定可选集合。
+var addressLayoutsBySize = map[int][]string{
+	0: {DriverLayoutABCD, DriverLayoutBADC}, // string
+	2: {DriverLayoutABCD, DriverLayoutBADC},
+	4: {DriverLayoutABCD, DriverLayoutCDAB, DriverLayoutBADC, DriverLayoutDCBA},
+	8: {
+		DriverLayoutABCDEFGH, DriverLayoutCDABGHEF, DriverLayoutBADCFEHG,
+		DriverLayoutHGFEDCBA, DriverLayoutGHEFCDAB, DriverLayoutDCBAHGFE,
+	},
+}
+
+// layoutCapableScopes 哪些协议 scope 的驱动实现了点位级布局，以及允许的值宽度
+// （0 = string）。驱动不通过线协议上报这项能力，宿主只能在这里登记：名单外的
+// 协议保存非空布局时直接拒绝，避免「能存、驱动却静默忽略」。
+//
+// 目前只有 Modbus 与欧姆龙 FINS。新增支持者时必须确认驱动侧真的实现了读写两条
+// 路径（Modbus 见 modbusdrv/layout.go，FINS 见 finsdrv/parser.go/write.go）。
+var layoutCapableScopes = map[string]map[int]bool{
+	"modbus": {0: true, 2: true, 4: true, 8: true},
+	// FINS 的 bool/uint8/int8（size 1）与位地址没有排列可言，字符串跨字重排
+	// 也没有公认语义 —— 这几类只能跟随设备配置。
+	"fins": {2: true, 4: true, 8: true},
+}
+
+// 布局名的唯一真源在驱动侧（iot-gateway-drivers/internal/layout）；后端只做
+// 校验与展示，因此这里只保留字符串常量。改布局集合必须同时改该共享包与前端下拉。
+const (
+	DriverLayoutABCD     = "ABCD"
+	DriverLayoutCDAB     = "CDAB"
+	DriverLayoutBADC     = "BADC"
+	DriverLayoutDCBA     = "DCBA"
+	DriverLayoutABCDEFGH = "ABCDEFGH"
+	DriverLayoutCDABGHEF = "CDABGHEF"
+	DriverLayoutBADCFEHG = "BADCFEHG"
+	DriverLayoutHGFEDCBA = "HGFEDCBA"
+	DriverLayoutGHEFCDAB = "GHEFCDAB"
+	DriverLayoutDCBAHGFE = "DCBAHGFE"
+)
+
+// addressLayoutOptions 导入模板下拉的布局全集（按宽度顺序排列，便于阅读）。
+var addressLayoutOptions = []string{
+	DriverLayoutABCD, DriverLayoutBADC,
+	DriverLayoutCDAB, DriverLayoutDCBA,
+	DriverLayoutABCDEFGH, DriverLayoutCDABGHEF, DriverLayoutBADCFEHG,
+	DriverLayoutHGFEDCBA, DriverLayoutGHEFCDAB, DriverLayoutDCBAHGFE,
+}
+
+// addressTypeSize 返回协议内部类型的字节宽度。0 = string（动态长度），
+// -1 = 类型未注册（调用方已 resolveDataType 成功时不应出现）。
+func addressTypeSize(protocolName, internalType string) int {
+	dt, ok := driver.GetTypeRegistry().ForProtocol(driver.ScopeOf(protocolName)).Get(internalType)
+	if !ok {
+		return -1
+	}
+	return dt.Size
+}
+
+// addressSizeLabel 把宽度转成用户能看懂的说法（错误文案用）。
+func addressSizeLabel(size int) string {
+	switch size {
+	case 0:
+		return "字符串"
+	case 2:
+		return "16 位"
+	case 4:
+		return "32 位"
+	case 8:
+		return "64 位"
+	case -1:
+		return "未知类型"
+	default:
+		return fmt.Sprintf("%d 字节", size)
+	}
+}
+
+// resolveAddressLayout 归一布局名并按宽度校验。返回空串表示跟随设备配置。
+// 失败时 reason 非空，直接面向用户（保存接口报错与导入行内原因共用）。
+//
+// **必须在保存时拒绝不匹配的取值**：驱动对不适用的布局会报解析失败，若放过去，
+// 症状是「点位能采、值却错了」或整点质量码变坏，现场几乎无法从数据本身看出问题。
+func resolveAddressLayout(raw string, size int) (layout, reason string) {
+	v := strings.ToUpper(strings.TrimSpace(raw))
+	switch v {
+	case "", "跟随设备", "DEVICE", "DEFAULT":
+		return "", ""
+	}
+	allowed, ok := addressLayoutsBySize[size]
+	if !ok {
+		return "", fmt.Sprintf("当前数据类型（%s）不支持布局配置，请留空跟随设备配置", addressSizeLabel(size))
+	}
+	for _, l := range allowed {
+		if v == l {
+			return v, ""
+		}
+	}
+	return "", fmt.Sprintf("布局 %s 不适用于该数据类型（%s），可选：%s",
+		v, addressSizeLabel(size), strings.Join(allowed, " / "))
+}
+
+// resolveAddressLayoutForScope 在宽度校验之外再校验协议能力。
+//
+// 顺序是刻意的：先按宽度判定「这个布局名是否适用于该类型的宽度」，再判定
+// 「该协议是否支持点位级布局」。空串（跟随设备）在任何协议上都放行 —— 存量
+// 点位要能原样保存、也能把不受支持的布局清掉。
+func resolveAddressLayoutForScope(raw, scope, protocolLabel string, size int) (layout, reason string) {
+	layout, reason = resolveAddressLayout(raw, size)
+	if reason != "" || layout == "" {
+		return layout, reason
+	}
+
+	label := strings.TrimSpace(protocolLabel)
+	if label == "" {
+		label = "当前协议"
+	}
+	sizes, ok := layoutCapableScopes[strings.ToLower(scope)]
+	if !ok {
+		return "", fmt.Sprintf("%s 不支持点位级字节序布局，请留空跟随设备配置", label)
+	}
+	if !sizes[size] {
+		if size == 0 {
+			return "", fmt.Sprintf("%s 的字符串点位不支持点位级布局，请留空跟随设备配置", label)
+		}
+		return "", fmt.Sprintf("%s 的%s数据类型不支持点位级布局，请留空跟随设备配置", label, addressSizeLabel(size))
+	}
+	return layout, ""
+}
+
+// normalizeAddressLayout 服务层包装：把 resolveAddressLayoutForScope 的 reason
+// 转成业务错误。
+func (s *DeviceAddressService) normalizeAddressLayout(raw, protocolName, internalType string) (string, error) {
+	layout, reason := resolveAddressLayoutForScope(raw, driver.ScopeOf(protocolName), protocolName,
+		addressTypeSize(protocolName, internalType))
+	if reason != "" {
+		return "", appError.NewAppErrorCtx(enums.ParamValidEnum.GetCode(), reason, enums.ParamValidEnum.GetMsgKey())
+	}
+	return layout, nil
+}
+
 // thresholdFields 把请求里的条件配置解成 (启用, 算子, 操作数)；Threshold 为 nil 时取零值。
 func thresholdFields(t *dto.DeviceAddressThresholdDTO) (bool, string, []string) {
 	if t == nil {
@@ -160,18 +314,19 @@ func kindOfAddressType(protocolName, internalType string) string {
 	return driver.GetTypeRegistry().ForProtocol(driver.ScopeOf(protocolName)).KindOf(internalType)
 }
 
-// ensureDevicePropertyUnique 同一设备对同一属性只能绑一个点位。
+// ensurePropertySinglePoint 属性与设备点位是 1 对 1：一个属性只能绑一个点位。
 //
-// 迁移 027 的部分唯一索引 idx_device_address_device_property 是最终硬约束；
-// 这里先给出可读业务错误，避免用户从 SQLite 的 UNIQUE constraint 文案里
-// 反推是哪条业务规则。excludeAddressID 用于更新时排除当前点位自身。
-func ensureDevicePropertyUnique(ctx context.Context, db *gorm.DB, deviceID, propertyID, excludeAddressID string) error {
+// 从点位侧绑定时同样要守住这条规则，否则「点位页选属性」可以绕开属性表单
+// 造出多绑。迁移 027 的部分唯一索引约束的是 (device_id, property_id)，
+// 它是这条规则的真子集；这里先给出可读业务错误，避免 SQLite 的 UNIQUE
+// constraint 文案直接冒到界面上。excludeAddressID 用于更新时排除当前点位自身。
+func ensurePropertySinglePoint(ctx context.Context, db *gorm.DB, propertyID, excludeAddressID string) error {
 	propertyID = strings.TrimSpace(propertyID)
 	if propertyID == "" {
 		return nil
 	}
 	q := db.WithContext(ctx).Model(&po.DeviceAddress{}).
-		Where("device_id = ? AND property_id = ?", deviceID, propertyID)
+		Where("property_id = ?", propertyID)
 	if excludeAddressID != "" {
 		q = q.Where("id <> ?", excludeAddressID)
 	}
@@ -180,25 +335,29 @@ func ensureDevicePropertyUnique(ctx context.Context, db *gorm.DB, deviceID, prop
 		return err
 	}
 	if count > 0 {
-		return appError.NewAppErrorCtx(enums.ThingModelDevicePointDupEnum.GetCode(),
-			enums.ThingModelDevicePointDupEnum.GetMessage(),
-			enums.ThingModelDevicePointDupEnum.GetMsgKey())
+		return appError.NewAppErrorCtx(enums.ThingModelPropertySinglePointEnum.GetCode(),
+			enums.ThingModelPropertySinglePointEnum.GetMessage(),
+			enums.ThingModelPropertySinglePointEnum.GetMsgKey())
 	}
 	return nil
 }
 
-// validatePropertyBinding 校验点位绑定物模型属性的四项前提：
-// 属性存在、设备已绑定其所属模型、kind 一致、点位读写权限覆盖属性读写模式。
+// validatePropertyBinding 校验点位绑定物模型属性的两项前提：
+// 属性存在、点位读写权限覆盖属性读写模式。
+//
+// 属性的 kind 只作为语义说明，不参与绑定校验 —— 采集记录的类型始终由点位自身的
+// data_type 决定，属性类型与点位类型不一致不影响数据链路。
+//
+// 属性与设备之间没有绑定关系：任意设备的点位都可以绑定任意模型下的属性。
 //
 // allowDisabled 用于「既有绑定」：模型或属性后来被停用，不应阻止用户保存该点位的
 // 其它字段（改名/改阈值）。新建绑定或换绑时传 false，要求模型与属性都处于启用状态。
 func (s *DeviceAddressService) validatePropertyBinding(
 	ctx context.Context,
-	device po.Device,
-	propertyID, protocolName, internalType, addressRW string,
+	propertyID, addressRW string,
 	allowDisabled bool,
 ) error {
-	return validatePropertyBindingDB(ctx, s.sqliteDB, device, propertyID, protocolName, internalType, addressRW, allowDisabled)
+	return validatePropertyBindingDB(ctx, s.sqliteDB, propertyID, addressRW, allowDisabled)
 }
 
 // validatePropertyBindingDB 是 validatePropertyBinding 的事务版本：
@@ -206,8 +365,7 @@ func (s *DeviceAddressService) validatePropertyBinding(
 func validatePropertyBindingDB(
 	ctx context.Context,
 	db *gorm.DB,
-	device po.Device,
-	propertyID, protocolName, internalType, addressRW string,
+	propertyID, addressRW string,
 	allowDisabled bool,
 ) error {
 	propertyID = strings.TrimSpace(propertyID)
@@ -222,10 +380,6 @@ func validatePropertyBindingDB(
 				enums.ThingModelPropertyNotExistsEnum.GetMessage(), enums.ThingModelPropertyNotExistsEnum.GetMsgKey())
 		}
 		return err
-	}
-	if device.ModelID == "" || device.ModelID != property.ModelID {
-		return appError.NewAppErrorCtx(enums.ThingModelBindingMismatchEnum.GetCode(),
-			enums.ThingModelBindingMismatchEnum.GetMessage(), enums.ThingModelBindingMismatchEnum.GetMsgKey())
 	}
 	if !allowDisabled {
 		if property.Status != 1 {
@@ -246,11 +400,6 @@ func validatePropertyBindingDB(
 		}
 	}
 
-	// 判不了 kind（协议/类型查不到）就拒绝绑定，而不是放行一个无法自证兼容的绑定。
-	if kindOfAddressType(protocolName, internalType) != property.Kind {
-		return appError.NewAppErrorCtx(enums.ThingModelKindMismatchEnum.GetCode(),
-			enums.ThingModelKindMismatchEnum.GetMessage(), enums.ThingModelKindMismatchEnum.GetMsgKey())
-	}
 	if !accessCovers(addressRW, property.AccessMode) {
 		return appError.NewAppErrorCtx(enums.ThingModelAccessMismatchEnum.GetCode(),
 			enums.ThingModelAccessMismatchEnum.GetMessage(), enums.ThingModelAccessMismatchEnum.GetMsgKey())
@@ -535,31 +684,43 @@ func (s *DeviceAddressService) UpdateDeviceAddress(ctx context.Context, req *dto
 		effectiveRW = req.RwPermission
 	}
 
-	// 物模型属性绑定是三态的：省略 = 不动，空串 = 解绑，非空 = 绑定。
-	// 绑定或改变了类型/读写权限时，按更新后的生效值重新校验既有绑定。
-	typeOrRWChanged := req.CommonDataType != "" || req.DataType != "" || req.RwPermission != ""
-	if req.PropertyID != nil {
-		newPropertyID := strings.TrimSpace(*req.PropertyID)
-		if newPropertyID != "" {
-			if err := loadDevice(); err != nil {
-				return err
-			}
-			if err := s.validatePropertyBinding(ctx, device, newPropertyID,
-				s.getProtocolName(ctx, device.ProtocolID), effectiveInternal, effectiveRW,
-				newPropertyID == existing.PropertyID); err != nil {
-				return err
-			}
-			if err := ensureDevicePropertyUnique(ctx, db, existing.DeviceID, newPropertyID, existing.ID); err != nil {
-				return err
-			}
-		}
-		updates["property_id"] = newPropertyID
-	} else if existing.PropertyID != "" && typeOrRWChanged {
+	// 点位级布局三态：省略 = 不动；空串 = 清空覆写（回到跟随设备）；非空 = 覆写。
+	// 表单始终整份提交，所以正常路径上指针不会是 nil。
+	if req.ByteOrderLayout != nil {
 		if err := loadDevice(); err != nil {
 			return err
 		}
-		if err := s.validatePropertyBinding(ctx, device, existing.PropertyID,
-			s.getProtocolName(ctx, device.ProtocolID), effectiveInternal, effectiveRW, true); err != nil {
+		v, err := s.normalizeAddressLayout(*req.ByteOrderLayout,
+			s.getProtocolName(ctx, device.ProtocolID), effectiveInternal)
+		if err != nil {
+			return err
+		}
+		updates["byte_order"] = v
+	}
+
+	// 物模型属性绑定是三态的：省略 = 不动，空串 = 解绑，非空 = 绑定。
+	// 绑定或改变读写权限时，按更新后的生效值重新校验既有绑定；数据类型只是
+	// 属性的说明，改点位类型不再影响绑定。
+	rwChanged := req.RwPermission != ""
+	typeChanged := req.CommonDataType != "" || req.DataType != ""
+	if req.PropertyID != nil {
+		newPropertyID := strings.TrimSpace(*req.PropertyID)
+		if newPropertyID != "" {
+			if err := s.validatePropertyBinding(ctx, newPropertyID, effectiveRW,
+				newPropertyID == existing.PropertyID); err != nil {
+				return err
+			}
+			// 只在换绑时检查：历史数据里的多绑行再保存其它字段不应被这条
+			// 新规则挡住（否则用户被迫先处理一件与当前编辑无关的事）。
+			if newPropertyID != existing.PropertyID {
+				if err := ensurePropertySinglePoint(ctx, db, newPropertyID, existing.ID); err != nil {
+					return err
+				}
+			}
+		}
+		updates["property_id"] = newPropertyID
+	} else if existing.PropertyID != "" && rwChanged {
+		if err := s.validatePropertyBinding(ctx, existing.PropertyID, effectiveRW, true); err != nil {
 			return err
 		}
 	}
@@ -613,7 +774,7 @@ func (s *DeviceAddressService) UpdateDeviceAddress(ctx context.Context, req *dto
 			return err
 		}
 		updates["transform_json"] = marshalAddressTransforms(transforms)
-	} else if existing.TransformJSON != "" && typeOrRWChanged && (req.CommonDataType != "" || req.DataType != "") {
+	} else if existing.TransformJSON != "" && typeChanged {
 		// 改了数据类型但没传新流水线：按新 Kind 复核库里那份，别把一个 scale
 		// 留在已经变成 string/bool 的点位上 —— 那会让该点位每轮采集都走失败回退。
 		transforms, err := parseAddressTransforms(json.RawMessage(existing.TransformJSON))
@@ -844,7 +1005,7 @@ func (s *DeviceAddressService) PageDeviceAddress(ctx context.Context, req *dto.P
 	}, nil
 }
 
-// GetAddressesByIDs 根据设备ID数组 + 点位ID数组批量查询点位（仅取 id/device_id/label 三列）。
+// GetAddressesByIDs 根据设备ID数组 + 点位ID数组批量查询点位（仅取 id/device_id/label/property_id 四列）。
 // deviceIDs 作归属过滤：不属于这些设备的点位视为不存在。库中不存在的ID不出现在结果里；
 // 任一列表为空直接返回空切片，不访问数据库。
 func (s *DeviceAddressService) GetAddressesByIDs(ctx context.Context, deviceIDs, addressIDs []string) ([]po.DeviceAddress, error) {
@@ -852,7 +1013,7 @@ func (s *DeviceAddressService) GetAddressesByIDs(ctx context.Context, deviceIDs,
 		return nil, nil
 	}
 	var addrs []po.DeviceAddress
-	if err := s.sqliteDB.WithContext(ctx).Select("id", "device_id", "label").
+	if err := s.sqliteDB.WithContext(ctx).Select("id", "device_id", "label", "property_id").
 		Where("device_id IN ? AND id IN ?", deviceIDs, addressIDs).Find(&addrs).Error; err != nil {
 		return nil, err
 	}
@@ -896,6 +1057,7 @@ func addressVO(a po.DeviceAddress) vo.DeviceAddressVO {
 		Label:            a.Label,
 		CommonDataType:   a.CommonDataType,
 		DataType:         a.DataType,
+		ByteOrderLayout:  a.ByteOrderLayout,
 		RwPermission:     a.RwPermission,
 		GroupID:          a.GroupID,
 		ScanFrequency:    a.ScanFrequency,
@@ -910,38 +1072,10 @@ func addressVO(a po.DeviceAddress) vo.DeviceAddressVO {
 	}
 }
 
-// enrichAddressVOs 按 PropertyID 批量补全属性的 identifier/name（展示用）。
-// 查不到时留空：属性删除有绑定守卫，正常不会出现悬空 id，这里不把它升级成错误。
+// enrichAddressVOs 为由 DB 行直接映射的点位 VO 补齐展示用冗余字段（物模型属性 + 采集组）。
 func (s *DeviceAddressService) enrichAddressVOs(ctx context.Context, records []vo.DeviceAddressVO) error {
-	ids := make([]string, 0, len(records))
-	seen := make(map[string]struct{}, len(records))
-	for _, r := range records {
-		if r.PropertyID == "" {
-			continue
-		}
-		if _, ok := seen[r.PropertyID]; ok {
-			continue
-		}
-		seen[r.PropertyID] = struct{}{}
-		ids = append(ids, r.PropertyID)
-	}
-	if len(ids) > 0 {
-		var props []po.ThingModelProperty
-		if err := s.sqliteDB.WithContext(ctx).Select("id", "identifier", "name", "access_mode").
-			Where("id IN ?", ids).Find(&props).Error; err != nil {
-			return err
-		}
-		byID := make(map[string]po.ThingModelProperty, len(props))
-		for _, p := range props {
-			byID[p.ID] = p
-		}
-		for i := range records {
-			if p, ok := byID[records[i].PropertyID]; ok {
-				records[i].PropertyIdentifier = p.Identifier
-				records[i].PropertyName = p.Name
-				records[i].PropertyAccessMode = p.AccessMode
-			}
-		}
+	if err := s.fillAddressProperty(ctx, records); err != nil {
+		return err
 	}
 
 	// 采集组展示字段：按 groupId 批量补全，避免每行再查一次。
@@ -975,6 +1109,70 @@ func (s *DeviceAddressService) enrichAddressVOs(ctx context.Context, records []v
 			records[i].GroupName = g.Name
 			records[i].GroupIntervalMs = g.IntervalMs
 			records[i].GroupStatus = g.Status
+		}
+	}
+	return nil
+}
+
+// fillAddressProperty 按 PropertyID 批量补全属性的 identifier/name/accessMode 与所属物模型名（展示用）。
+// 查不到时留空：属性删除有绑定守卫，正常不会出现悬空 id，这里不把它升级成错误。
+//
+// 单列出来是因为开放接口的批量点位标签（4.3）只要这组字段，不需要采集组补全。
+func (s *DeviceAddressService) fillAddressProperty(ctx context.Context, records []vo.DeviceAddressVO) error {
+	ids := make([]string, 0, len(records))
+	seen := make(map[string]struct{}, len(records))
+	for _, r := range records {
+		if r.PropertyID == "" {
+			continue
+		}
+		if _, ok := seen[r.PropertyID]; ok {
+			continue
+		}
+		seen[r.PropertyID] = struct{}{}
+		ids = append(ids, r.PropertyID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	var props []po.ThingModelProperty
+	if err := s.sqliteDB.WithContext(ctx).Select("id", "model_id", "identifier", "name", "access_mode").
+		Where("id IN ?", ids).Find(&props).Error; err != nil {
+		return err
+	}
+	byID := make(map[string]po.ThingModelProperty, len(props))
+	modelIDs := make([]string, 0, len(props))
+	seenModel := make(map[string]struct{}, len(props))
+	for _, p := range props {
+		byID[p.ID] = p
+		if p.ModelID == "" {
+			continue
+		}
+		if _, ok := seenModel[p.ModelID]; ok {
+			continue
+		}
+		seenModel[p.ModelID] = struct{}{}
+		modelIDs = append(modelIDs, p.ModelID)
+	}
+	// 模型名同样是展示冗余，一次请求涉及的模型数很小，仍按 IN 批量查。
+	modelNames := make(map[string]string, len(modelIDs))
+	if len(modelIDs) > 0 {
+		var models []po.ThingModel
+		if err := s.sqliteDB.WithContext(ctx).Select("id", "name").
+			Where("id IN ?", modelIDs).Find(&models).Error; err != nil {
+			return err
+		}
+		for _, m := range models {
+			modelNames[m.ID] = m.Name
+		}
+	}
+	for i := range records {
+		if p, ok := byID[records[i].PropertyID]; ok {
+			records[i].PropertyIdentifier = p.Identifier
+			records[i].PropertyName = p.Name
+			records[i].PropertyAccessMode = p.AccessMode
+			records[i].PropertyModelID = p.ModelID
+			records[i].PropertyModelName = modelNames[p.ModelID]
 		}
 	}
 	return nil
@@ -1074,7 +1272,9 @@ func deviceAddressTypeCodes(protocolName string) []string {
 }
 
 // ImportDeviceAddresses 从 Excel(.xlsx) 批量导入指定设备下的地址点位。
-// 模板六列：名称 / 标签 / 通用数据类型 / 读写权限 / 扫描频率 / 描述。
+// 模板七列：名称 / 标签 / 通用数据类型 / 读写权限 / 扫描频率 / 描述 / 字节序布局。
+// 前六列是历史模板的完整表头，**保持前缀校验**，因此旧的六列文件仍可直接导入；
+// 第七列「字节序布局」省略时按跟随设备处理。
 // 按当前设备的协议将通用数据类型映射为协议内部类型；字段不合法或协议不支持该类型时跳过该行，
 // 名称重复（库内或文件内）跳过该行；其余行部分导入并返回汇总，供前端展示失败明细。
 func (s *DeviceAddressService) ImportDeviceAddresses(ctx context.Context, deviceID string, data []byte) (*vo.ExcelImportResultVO, error) {
@@ -1097,9 +1297,10 @@ func (s *DeviceAddressService) ImportDeviceAddresses(ctx context.Context, device
 
 	now := time.Now().Format("2006-01-02 15:04:05")
 	return excelutil.Import(ctx, s.sqliteDB, data, excelutil.Options[po.DeviceAddress]{
+		// 表头只校验前 6 列：新模板多了第七列「字节序布局」，但旧文件必须继续可导入。
 		Headers:      []string{"名称", "标签", "通用数据类型", "读写权限", "扫描频率", "描述"},
 		ExistingKeys: names,
-		Cols:         6,
+		Cols:         7,
 		DupMsg:       enums.DeviceAddressExistsEnum.GetMessage(),
 		Parse: func(row []string) (*po.DeviceAddress, string, string) {
 			name := excelutil.Cell(row, 0)
@@ -1108,6 +1309,7 @@ func (s *DeviceAddressService) ImportDeviceAddresses(ctx context.Context, device
 			rwRaw := excelutil.Cell(row, 3)
 			scanFreq := excelutil.Cell(row, 4)
 			desc := excelutil.Cell(row, 5)
+			layoutRaw := excelutil.Cell(row, 6) // 第七列可省略（旧模板）：空串 = 跟随设备
 			reason, frequency := validateAddressImportRow(name, label, commonTypeRaw, rwRaw, scanFreq)
 			if reason != "" {
 				return nil, name, reason
@@ -1131,18 +1333,25 @@ func (s *DeviceAddressService) ImportDeviceAddresses(ctx context.Context, device
 			if !ok {
 				return nil, name, fmt.Sprintf("协议不支持该数据类型：%s", commonType)
 			}
+			// 布局必须在类型解析之后校验：可选集合由值宽度与协议能力共同决定。
+			layout, layoutReason := resolveAddressLayoutForScope(layoutRaw, driver.ScopeOf(protocolName), protocolName,
+				addressTypeSize(protocolName, internal))
+			if layoutReason != "" {
+				return nil, name, layoutReason
+			}
 			return &po.DeviceAddress{
-				DeviceID:       deviceID,
-				Name:           name,
-				Label:          label,
-				CommonDataType: commonType,
-				DataType:       internal,
-				RwPermission:   rwPermission,
-				ScanFrequency:  frequency,
-				Description:    desc,
-				Status:         1,
-				CreatedAt:      now,
-				UpdatedAt:      now,
+				DeviceID:        deviceID,
+				Name:            name,
+				Label:           label,
+				CommonDataType:  commonType,
+				DataType:        internal,
+				ByteOrderLayout: layout,
+				RwPermission:    rwPermission,
+				ScanFrequency:   frequency,
+				Description:     desc,
+				Status:          1,
+				CreatedAt:       now,
+				UpdatedAt:       now,
 			}, name, ""
 		},
 	})
@@ -1184,14 +1393,17 @@ func validateAddressImportRow(name, label, commonType, rwPermission, scanFreq st
 }
 
 // GenerateDeviceAddressImportTemplate 生成设备地址导入模板（.xlsx）：
-// 表头「名称/标签/通用数据类型/读写权限/扫描频率/描述」+ 示例行 + 冻结首行。
+// 表头「名称/标签/通用数据类型/读写权限/扫描频率/描述/字节序布局」+ 示例行 + 冻结首行。
+// 「字节序布局」的可选集合随设备协议变化，省略或「跟随设备」表示沿用设备配置。
 //
-// deviceID 非空时按该设备的协议给出数据类型下拉（common + 扩展类型），
-// 否则回退到通用类型清单并允许手工填写扩展类型。
+// deviceID 非空时按该设备的协议给出数据类型下拉（common + 扩展类型）与布局
+// 下拉；协议不支持点位级布局时，布局列只留「跟随设备」，避免模板引导用户
+// 填一个保存时必然被拒的值。deviceID 为空（通用模板）时保留完整布局集合。
 // 读写权限是固定枚举，始终严格下拉。
 func (s *DeviceAddressService) GenerateDeviceAddressImportTemplate(ctx context.Context, deviceID string) (*bytes.Buffer, error) {
 	typeCodes := []string(nil)
 	typesComplete := false
+	protocolName := ""
 	if deviceID = strings.TrimSpace(deviceID); deviceID != "" {
 		var device po.Device
 		if err := s.sqliteDB.WithContext(ctx).Where("id = ?", deviceID).First(&device).Error; err != nil {
@@ -1200,7 +1412,7 @@ func (s *DeviceAddressService) GenerateDeviceAddressImportTemplate(ctx context.C
 			}
 			return nil, err
 		}
-		protocolName := s.getProtocolName(ctx, device.ProtocolID)
+		protocolName = s.getProtocolName(ctx, device.ProtocolID)
 		common, extended := driver.AvailableTypes(driver.ScopeOf(protocolName))
 		typeCodes = append(append([]string(nil), common...), extended...)
 		typesComplete = len(typeCodes) > 0
@@ -1209,10 +1421,23 @@ func (s *DeviceAddressService) GenerateDeviceAddressImportTemplate(ctx context.C
 		typeCodes = append(typeCodes, driver.CommonDataTypes...)
 	}
 
+	layoutOptions := []string{"跟随设备"}
+	layoutPrompt := "排列布局按数据类型的值宽度选择：16 位 ABCD/BADC，32 位 ABCD/CDAB/BADC/DCBA，64 位为带 8 个字母的名字。不确定时保持「跟随设备」"
+	if protocolName == "" {
+		layoutOptions = append(layoutOptions, addressLayoutOptions...)
+	} else if sizes, ok := layoutCapableScopes[strings.ToLower(driver.ScopeOf(protocolName))]; ok {
+		layoutOptions = append(layoutOptions, addressLayoutOptions...)
+		if !sizes[0] {
+			layoutPrompt += "；该协议的字符串点位不支持点位级布局，只能跟随设备"
+		}
+	} else {
+		layoutPrompt = fmt.Sprintf("协议 %s 不支持点位级布局，布局列只能保持「跟随设备」", protocolName)
+	}
+
 	return excelutil.BuildTemplateWithLists(
-		[]string{"名称", "标签", "通用数据类型", "读写权限", "扫描频率", "描述"},
-		[]string{"D0", "车间温度", "单精度浮点（Float）", "只读（R）", "1000（1 秒，默认）", "示例数据，可删除或覆盖"},
-		[]float64{24, 24, 22, 16, 18, 36},
+		[]string{"名称", "标签", "通用数据类型", "读写权限", "扫描频率", "描述", "字节序布局"},
+		[]string{"D0", "车间温度", "单精度浮点（Float）", "只读（R）", "1000（1 秒，默认）", "示例数据，可删除或覆盖", "跟随设备"},
+		[]float64{24, 24, 22, 16, 18, 36, 16},
 		[]excelutil.ListValidation{
 			{
 				Col:         2,
@@ -1230,6 +1455,11 @@ func (s *DeviceAddressService) GenerateDeviceAddressImportTemplate(ctx context.C
 				Options:     deviceAddressScanFrequencyOptions,
 				Prompt:      "请选择常用扫描频率（毫秒），也可直接输入正整数",
 				AllowCustom: true,
+			},
+			{
+				Col:     6,
+				Options: layoutOptions,
+				Prompt:  layoutPrompt,
 			},
 		},
 	)

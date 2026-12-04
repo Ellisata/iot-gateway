@@ -53,6 +53,44 @@ jobs:
         working-directory: backend
         run: go test -count=1 -timeout 20m ./...
 
+  # 时序入库组件是独立 Go 模块（backend 的本地 replace 目标），
+  # backend 的 ./... 不会包含它，必须单独 gofmt / vet / test / race。
+  tsdb:
+    name: TSDB component
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # CI 不跑真实 Postgres：tsdb/spool/postgres 的用例在未设置 TSDB_POSTGRES_DSN
+    # 时自动跳过；需要覆盖时本地设 DSN 跑 go test ./spool/postgres。
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tsdb/go.mod
+          cache-dependency-path: tsdb/go.sum
+
+      - name: gofmt
+        working-directory: tsdb
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt required for:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        working-directory: tsdb
+        run: go vet ./...
+
+      - name: go test
+        working-directory: tsdb
+        run: go test -count=1 -timeout 10m ./...
+
+      - name: go test -race
+        working-directory: tsdb
+        run: go test -race -count=1 -timeout 15m ./...
+
   # SDK 已有自己的仓库与 CI（含许可证边界守卫），这里不再重复跑。
   #
   # PR 上的插件覆盖只有这一个冒烟 job：编译「已发布驱动 + 宿主」跑 Modbus
@@ -137,11 +175,11 @@ jobs:
             exit 1
           fi
 
-  # race 检测只在 master push / 手动触发时跑，不阻塞 PR 反馈。
-  # 想彻底关掉：删除本 job 即可（其余 job 不依赖它）。
+  # race 检测在 PR 上也跑，且是 master 分支保护里的 required check（合并门禁）；
+  # 与 backend 同口径用 -short，master push / 手动触发跑全量。要调整门禁请同步
+  # 修改 GitHub 仓库的 branch protection 设置，不要只删掉这里的 PR 步骤。
   backend-race:
     name: Backend (Linux, race)
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -152,7 +190,13 @@ jobs:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
 
+      - name: go test -race (PR)
+        if: github.event_name == 'pull_request'
+        working-directory: backend
+        run: go test -race -short -count=1 -timeout 30m ./...
+
       - name: go test -race
+        if: github.event_name != 'pull_request'
         working-directory: backend
         run: go test -race -count=1 -timeout 30m ./...
 
