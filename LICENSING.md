@@ -1,6 +1,6 @@
 # Licensing
 
-The project is split into three repositories with intentionally different
+The project is split into four repositories with intentionally different
 licenses:
 
 | Repository | License | Contents |
@@ -8,6 +8,7 @@ licenses:
 | [`iot-gateway`](https://github.com/Ellisata/iot-gateway) | **AGPL-3.0-only** | Gateway core: host, collector, push engine, alarms, web console, Open API. |
 | [`iot-gateway-sdk`](https://github.com/Ellisata/iot-gateway-sdk) | **Apache-2.0** | Driver SDK: contract, wire protocol, plugin serve loop, examples. |
 | [`iot-gateway-drivers`](https://github.com/Ellisata/iot-gateway-drivers) | **AGPL-3.0-only** | Official protocol drivers. Commercial/OEM licensing available. |
+| `iot-gateway-mcp` | **Apache-2.0** | MCP server exposing the gateway `/agentApi` surface as MCP tools. |
 
 The core repository vendors neither of them. It consumes them as Go modules:
 
@@ -33,16 +34,21 @@ The official drivers are AGPL-3.0-only, not Apache-2.0. They remain part of the
 commercial/OEM offering; third parties may write their own drivers under any
 license using the Apache-2.0 SDK.
 
+`iot-gateway-mcp` follows the same boundary: it is a separate
+executable that talks to the gateway over the `/agentApi` HTTP surface, not by
+importing the core. It is therefore Apache-2.0 like the SDK.
+
 ## Contributions
 
 | Area | Policy |
 |---|---|
 | `iot-gateway-sdk` | **Apache-2.0 + DCO** (`git commit -s`); no CLA. |
+| `iot-gateway-mcp` | **Apache-2.0 + DCO** (`git commit -s`); no CLA. |
 | `iot-gateway-drivers` | **AGPL-3.0-only + CLA** (commercial dual-licensing requires the CLA). |
 | `iot-gateway` core | **AGPL-3.0-only + CLA**. |
 
 See the `CONTRIBUTING.md` in each repository. The top-level `CONTRIBUTING.md`
-in this repository covers the core and points to the other two.
+in this repository covers the core and points to the others.
 
 ## Not legal advice
 
