@@ -234,6 +234,40 @@ func TestGroupedDrainerObservesWrites(t *testing.T) {
 	}
 }
 
+func TestGroupedDrainerSplitsOnConflict(t *testing.T) {
+	_, spool := newTestOutbox(t, connStub(true), 16)
+	for _, dev := range []string{"d1", "d2", "d1"} {
+		if err := spool.Insert(tsdb.Batch{
+			DeviceID: dev,
+			Records:  []tsdb.Record{{DeviceID: dev, DeviceAddressID: "a1", Value: "1"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pend, err := spool.FetchOldest(16)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+
+	var payloads []string
+	d := &GroupedDrainer{
+		Tag:     "test",
+		Spool:   spool,
+		New:     func() Aggregator { return &fakeAgg{conflictOn: "d1"} },
+		Write:   func(payload string) bool { payloads = append(payloads, payload); return true },
+		MaxRows: 1000,
+	}
+	if ok, failID := d.Drain(pend, false); !ok || failID != 0 {
+		t.Fatalf("Drain = (%v, %d), want (true, 0)", ok, failID)
+	}
+	if len(payloads) != 2 || payloads[0] != "d1,d2" || payloads[1] != "d1" {
+		t.Fatalf("payloads = %v, want [d1,d2 d1]", payloads)
+	}
+	if count, err := spool.Count(); err != nil || count != 0 {
+		t.Fatalf("spool count = %d, err = %v, want 0", count, err)
+	}
+}
+
 func TestAggregateWriterCountsRecordsNotBatches(t *testing.T) {
 	// 行数上限按记录数而非批次数计：一批 3 条即达上限，不得攒到 3 批才刷
 	o, _ := newTestOutbox(t, connStub(true), 16)
