@@ -145,7 +145,7 @@ pluginhost: 已为插件协议 Acme.PLC.Serial 创建 iot_protocol 行
   网关会拉起新版本、把驱动切过去，**且不重建采集任务** —— 其它协议
   完全不受影响。详见 [5.5](#55-热升级替换已加载的插件)。
 
-> ⚠️ **网关与插件必须同一次构建产出。** 线协议版本（`driversdk.APIVersion`，当前 `4`）
+> ⚠️ **网关与插件必须同一次构建产出。** 线协议版本（`driversdk.APIVersion`，当前 `5`）
 > 与帧魔数（`pluginwire.FrameMagic`，当前 `IGP2`）都会随线格式变化进位。
 > 两者**各管一层**：载荷字段变化只进 `APIVersion`（如 v2→v3 新增 `ReadResult.QualityCause`，
 > v3→v4 又把它删掉、成因并进 `ReadResult.Quality` 这个整数；两次帧魔数都不变），
@@ -270,7 +270,7 @@ internal, _ := driver.LookupScopeType("modbus", "Short") // ← 返回空
   官方驱动在 `iot-gateway-drivers` 仓库（AGPL-3.0，由 `drivers.version` 固定版本）。
   7 个内置协议（Modbus / Mitsubishi MC / Siemens S7 / OPC UA / Rockwell CIP /
   Omron CIP / Omron FINS）已全部搬成插件；
-  此后新增的协议（如 `abb/` 的 `ABB.RWS`）从一开始就是插件，没有「内置版」那一段历史。
+  此后新增的协议（如 `abb/` 的 `ABB.RWS`、`iec104/` 的 `IEC104`）从一开始就是插件，没有「内置版」那一段历史。
 - **`driver.Create` 的注册表里只剩插件注册的协议。** 主二进制启动后、插件加载前，
   `driver.Registered()` 返回空 —— 旧版 A 那种「从进程内注册表复用一份现成实现」
   的路径不存在了。
@@ -429,7 +429,7 @@ PLC 地址解析、区间规划、TCP/RTU 客户端、驱动），不导入任�
 可以安全地当作"这个目标不是我的设备"——它必须是单播 probe 成功的前置条件。
 如果实际实现走 UDP 却填了 `tcp`，网关会把所有单播目标在预筛阶段判死，表现为
 **扫描飞快结束、0 设备、0 错误**，两边日志都没有异常。广播与单播走不同传输的
-协议应留空。官方驱动的取值：Modbus TCP / S7 / FINS-TCP / OPC UA / MC 是 `tcp`；
+协议应留空。官方驱动的取值：Modbus TCP / S7 / FINS-TCP / OPC UA / MC / IEC104 是 `tcp`；
 FINS-UDP / Omron CIP / Rockwell CIP 是 `udp`（ListIdentity 是 UDP，不是 TCP）。
 
 预筛只作用于非广播目标，并发与超时由网关配置（`deviceScan.prefilter*`），
@@ -646,7 +646,7 @@ type SessionAccess interface {
 Modbus 的取舍（为什么必须用 IEC `%MW` 而不是传统 `40001` 风格）见
 [specs/point-discovery.md](../backend/specs/point-discovery.md) §8。
 
-六个可参考的完整实现：
+七个可参考的完整实现：
 
 - [`modbusdrv/pointscan.go`](https://github.com/Ellisata/iot-gateway-drivers/blob/main/modbus/modbusdrv/pointscan.go) ——
   **按功能区扫寄存器/位**，示范了 §③-1 里那条守卫（先拒绝配置模式）与
@@ -710,8 +710,15 @@ Modbus 的取舍（为什么必须用 IEC `%MW` 而不是传统 `40001` 风格�
   另有一处**有意偏离**：它把"设备静默超时"与"设备掉线"分开（先复探一次与 Ping 同一个
   数据标识），因为老表对不支持的数据标识往往干脆不答 —— 照抄前请先确认你的协议
   有没有同样的歧义（并如实说明那条假设需要真机确认）。
+- [`iec104drv/pointscan.go`](https://github.com/Ellisata/iot-gateway-drivers/blob/main/iec104/iec104drv/pointscan.go) ——
+  **第六种形态：总召唤枚举，且带采样值**。点位来自站端对总召唤（`Interrogation`）应答的自报，
+  不是地址段探测、也不是协议字典；每条候选带当前值与站端自报的类型（`CommonDataType`）。
+  只配进总召唤组的监测点会出现，保护事件等非监测数据不在其中；同一 IOA 出现在多种 ASDU
+  类型下时按单点/测量值等标量优先列出。超预算时**带部分结果与 `Incomplete` 正常返回**，
+  不报错 —— 大站在网关约 7 秒的预算内扫不完属预期。另有一点与前面几份不同：它只借一次
+  `Session.Do` 取到活连接，随后**在会话锁之外**等总召唤应答，不与采集侧抢锁。
 
-**同一个插件可以两种能力都声明**（S7、Rockwell.CIP、OPC.UA、DLT645 都是），也可以只声明一种
+**同一个插件可以两种能力都声明**（S7、Rockwell.CIP、OPC.UA、DLT645、IEC104 都是），也可以只声明一种
 （Modbus 的 RTU 只声明 `PointDiscovery`，因为 `Discovery` 对串口是禁用的）。
 两条独立校验、两张独立的能力表，互不牵连。
 **也可以两种都不声明**（`Omron.CIP` 就只有一个 `Discovery`）—— 见
@@ -765,6 +772,7 @@ raw, err := dt.Encode(val, parseByteOrder(cfg.ByteOrder))
 | Omron.CIP | 0x4D | Write Service for Variables |
 | Rockwell.CIP | 0x4D | Write Tag；STRING 暂不支持 |
 | OPC.UA | Write（Value 属性） | 只写 Variable 的 Value；按点位内部类型编码为对应 Variant；只读/无权限返回 NotWritable；Method 调用与数组暂不支持 |
+| IEC104 | C_SC_NA_1 / C_DC_NA_1 / C_SE_NA/NB/NC_1 | 单点/双点命令与归一化/标度化/短浮点设定值；点位数据类型决定命令类型（bool→单点、int/float→设定值，扩展类型区分双点与三类设定值），设备级 commandMode 直接执行或选择-执行 |
 
 ABB RWS、DL/T 645 目前只读。各插件对 STRING 等动态长度类型的写支持
 以该插件 CHANGELOG 为准（多数尚未实现编码）。
