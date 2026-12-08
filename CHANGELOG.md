@@ -6,6 +6,24 @@ All notable changes to the iot-gateway gateway are documented here, following
 [Semantic Versioning](https://semver.org/). Chinese entries come first under
 each release, followed by English entries.
 
+## [0.8.7] - 2026-12-08
+
+### 新增
+
+- **IEC 60870-5-104 协议插件（`IEC104`）**：新增 `iot-driver-iec104` 驱动，作为主站连接站端 2404 端口，完成 STARTDT 握手后发起总召唤并持续接收总召唤应答与自发/周期上送，按信息对象地址（IOA）维护快照供采集引擎轮询；点位地址即 IOA（十进制或 `0x` 十六进制，0 保留给站级总召唤）。设备扫描按 2404 端口 STARTDT 握手识别站端，点位扫描通过一次总召唤列出应答中出现过的 IOA。控制下发支持单点命令（`C_SC_NA_1`）、双点命令（`C_DC_NA_1`）与归一化/标度化/短浮点设定值（`C_SE_NA/NB/NC_1`），设备级 `commandMode` 可选直接执行或先选择后执行；仍需网关 `control.enabled` 且点位 `rw_permission` 含 `W`。网关驱动依赖升至 **v0.6.2**，`drivers.txt` 增加 `iec104`。
+
+### Added
+
+- **IEC 60870-5-104 protocol plugin (`IEC104`)**: adds the `iot-driver-iec104` driver, which runs as a master against the station's port 2404, completes the STARTDT handshake, sends a general interrogation and keeps consuming interrogation responses plus spontaneous/cyclic reports, maintaining a per-IOA snapshot that the collector polls; a point address *is* the information object address (decimal or `0x` hex, with 0 reserved for station-level general interrogation). Device scan identifies a station via the STARTDT handshake on port 2404, and point scan runs one general interrogation to list the IOAs seen in the responses. Control writes support single commands (`C_SC_NA_1`), double commands (`C_DC_NA_1`) and normalized/scaled/short-float setpoints (`C_SE_NA/NB/NC_1`), with a device-level `commandMode` for direct execute or select-before-operate; writes additionally require the gateway's `control.enabled` and a point `rw_permission` containing `W`. The driver dependency moves to **v0.6.2** and `drivers.txt` gains `iec104`.
+
+### 变更
+
+- **设备扫描结果去掉「连接配置」列**：扫描结果表每行的「复制连接配置」按钮已移除。连接配置在「添加为设备」与「导出 Excel」时由服务端从任务快照自动写入，用户无需再手工复制这段 JSON；结果表少一列，也不再为每行挂载 tooltip 与按钮实例。
+
+### Changed
+
+- **Device scan drops the "Connection" column**: the per-row "copy connection config" button is removed. The config is written server-side from the task snapshot when adding devices or exporting to Excel, so there is no need to copy that JSON by hand; the results table loses a column and no longer mounts a tooltip and button per row.
+
 ## [0.8.6] - 2026-11-30
 
 ### 新增

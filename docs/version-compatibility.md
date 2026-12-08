@@ -23,7 +23,7 @@
 | 版本 | 真源 | 当前值 | 参与兼容判定 |
 |---|---|---|---|
 | 网关发行版本 | git tag；构建脚本以 `-X main.version` 注入，写入 `iot_gateway.firmware_version` 并随局域网发现广播 | `v0.8.6` | 否 |
-| 官方驱动发行版本 | 仓库根的 `drivers.version`；构建时经 `-X main.version` 写入每个插件的 `Meta.Version` | `v0.6.1` | 否 |
+| 官方驱动发行版本 | 仓库根的 `drivers.version`；构建时经 `-X main.version` 写入每个插件的 `Meta.Version` | `v0.6.2` | 否 |
 | 驱动 SDK 版本 | 网关 `backend/go.mod`、驱动仓库 `go.mod` | `v0.6.0` | 否 |
 | 线协议版本 | `driversdk.APIVersion`（[SDK 源码](https://github.com/Ellisata/iot-gateway-sdk/blob/main/driversdk/meta.go)） | `5` | **是，必须相等** |
 | 帧魔数 | `pluginwire.FrameMagic`（[SDK 源码](https://github.com/Ellisata/iot-gateway-sdk/blob/main/pluginwire/wire.go)） | `IGP2` | 是，流层第二道保护 |
@@ -78,7 +78,7 @@ IOT_GATEWAY_VERSION > 构建注入版本（非 dev）> default.yaml 的 gateway.
 - 官方驱动 v0.1.0 / v0.2.0 / v0.3.0 / v0.4.0 / v0.4.1 / v0.5.0 分别用 SDK
   v0.1.0 / v0.2.0 / v0.3.0 / v0.4.0 / v0.4.0 / v0.5.0 构建，`APIVersion` 均为 4，
   因此都落在第一行。
-- 官方驱动 v0.6.0 / v0.6.1 用 SDK v0.6.0 构建，`APIVersion` 为 5，落在第二行。
+- 官方驱动 v0.6.0 / v0.6.1 / v0.6.2 用 SDK v0.6.0 构建，`APIVersion` 为 5，落在第二行。
   进位是因为点位级字节序布局要过线，而 `ReadParams` 是位置式二进制载荷：旧插件会把
   新增字段当成尾随字节并在 `Done()` 处报错，所以跨 5 不存在混跑，全部插件必须重编。
 - SDK v0.4.0 新增的 `DiscoverySpec.Transport` 是**可选字段**，不递增 `APIVersion`：

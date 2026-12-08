@@ -974,9 +974,6 @@ export default {
     duplicateHint: '同一地址上建多台设备是合法的（Modbus TCP 串口服务器后面挂多个从站、多通道串口服务器的不同端口、同一台 PLC 同时开两种协议）。但网关会为每一台各开一份采集任务，重复添加会重复占用设备的连接数，并把同一份数据推送两遍。',
     duplicateOk: '仍要新建',
     duplicateSkip: '不建这些',
-    copied: '连接配置已复制',
-    copyFailed: '复制失败，请手动选择文本',
-    copyJson: '复制连接配置',
     state: {
       running: '扫描中',
       done: '已完成',
@@ -991,7 +988,6 @@ export default {
       model: '型号',
       version: '版本',
       extra: '附加信息',
-      protocolJson: '连接配置',
       reason: '原因',
     },
   },
