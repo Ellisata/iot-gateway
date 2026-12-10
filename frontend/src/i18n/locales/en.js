@@ -980,9 +980,6 @@ export default {
     duplicateHint: 'Several devices on one address is legitimate (multiple slaves behind a Modbus TCP serial gateway, separate channels of a multi-port gateway, one PLC serving two protocols). But the gateway runs a separate polling task for each device: duplicates consume the connection slots twice and push the same data twice.',
     duplicateOk: 'Create anyway',
     duplicateSkip: 'Skip these',
-    copied: 'Connection config copied',
-    copyFailed: 'Copy failed; please select the text manually',
-    copyJson: 'Copy connection config',
     state: {
       running: 'Scanning',
       done: 'Finished',
@@ -997,7 +994,6 @@ export default {
       model: 'Model',
       version: 'Version',
       extra: 'Details',
-      protocolJson: 'Connection',
       reason: 'Reason',
     },
   },

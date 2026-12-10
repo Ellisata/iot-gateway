@@ -367,30 +367,6 @@
             <span v-else class="cell-muted">—</span>
           </template>
         </el-table-column>
-        <el-table-column :label="t('deviceScan.column.protocolJson')" width="104" align="center">
-          <template #default="{ row }">
-            <!-- persistent=false：默认的 true 会让每一行挂载时就把 popper 子树建出来
-                 （还要 teleport 到 body），而这里每行都会有一个 tooltip。非持久不影响
-                 行为 —— 内容每次展开时重建，而它本来就只读 row.protocolJson。 -->
-            <el-tooltip
-              v-if="row.protocolJson"
-              :content="t('deviceScan.copyJson')"
-              placement="top"
-              :persistent="false"
-            >
-              <el-button
-                class="row-btn"
-                type="primary"
-                link
-                size="small"
-                :icon="Document"
-                :aria-label="t('deviceScan.copyJson')"
-                @click="copyJson(row.protocolJson)"
-              />
-            </el-tooltip>
-            <span v-else class="cell-muted">—</span>
-          </template>
-        </el-table-column>
 
         <!-- 空表：扫描中的"还没出现"与扫完的"没有结果"是两回事，用文案区分 -->
         <template #empty>
@@ -514,7 +490,6 @@ import {
   IconAlertTriangle as AlertTriangle,
   IconCpu as DeviceChip,
   IconDownload as Download,
-  IconFileText as Document,
   IconInfoCircle as InfoCircle,
   IconPlus as Plus,
   IconRadar as ScanRadar,
@@ -709,7 +684,7 @@ const stateClass = computed(() => {
 // ---------- 分页 ----------
 // 三张表都要分页（结果 / 探测失败明细 / 添加弹窗），理由见模板里的注释与
 // composables/usePagedRows.js。每页条数按各自的挂载成本定：结果表一行有标签与
-// 连接配置按钮，弹窗一行两个输入框，失败明细只有两列纯文本。
+// 名称图标，弹窗一行两个输入框，失败明细只有两列纯文本。
 const {
   currentPage: devicePage,
   pageSize: devicePageSize,
@@ -1210,15 +1185,6 @@ function finishCreate(res) {
   }
 }
 
-// ---------- 工具 ----------
-async function copyJson(text) {
-  try {
-    await navigator.clipboard.writeText(text)
-    ElMessage.success(t('deviceScan.copied'))
-  } catch {
-    ElMessage.warning(t('deviceScan.copyFailed'))
-  }
-}
 </script>
 
 <style scoped>
@@ -1988,25 +1954,6 @@ async function copyJson(text) {
   background: #f1f5f9;
   border: 1px solid #e8edf4;
   border-radius: 6px;
-}
-
-/* 行内操作：默认中性灰，悬停才染蓝 —— 与设备对象页的行内按钮同一套 */
-.scan-table :deep(.row-btn.el-button) {
-  width: 28px;
-  height: 28px;
-  margin: 0;
-  padding: 0;
-  color: var(--ink-4);
-  border-radius: 8px;
-}
-
-.scan-table :deep(.row-btn.el-button .el-icon) {
-  font-size: 16px;
-}
-
-.scan-table :deep(.row-btn.el-button:hover) {
-  color: var(--brand);
-  background: var(--brand-soft);
 }
 
 /* ---------- 空表 ---------- */

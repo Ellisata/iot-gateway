@@ -8,3 +8,4 @@ opcua
 rockwellcip
 s7
 fanuc
+iec104
