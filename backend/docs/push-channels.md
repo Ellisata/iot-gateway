@@ -145,6 +145,12 @@ iot/+/+/fast     # 某个组（跨设备）
 | `tdengine-v3` | 同上四个 tag（超级表 `TAGS`，未绑定时写空串） |
 | `iotdb-v2` | 树模型无 tag：`device_id` / `device_address_id` 编码进设备路径 `{database}.{device}_{address}_{hash}`；物模型/属性编码作为逐行 TEXT 测量 `thing_model_code` / `property_code`（未绑定时省略） |
 
+旧版树模型通道使用 1.3.x 客户端线，支持对应的 1.3.x 服务端。新版通道使用 2.x 客户端线，支持对应的 2.x 服务端。请按服务端版本选择通道。
+
+同一聚合窗内，相同点位路径和时间戳的重复记录保留首条。后续批次若与当前聚合窗中的键冲突，聚合器会拒绝该批次，由写入器先刷出当前窗口再重试；同一批次内的重复键仍保留首条。
+
+超出有符号 64 位整数范围的无符号值以十进制文本存储，`kind` 仍保留为 `uint`，避免精度损失。需要数值聚合时，下游可将该文本解析为无符号整数。
+
 TDengine 的超级表用 `CREATE STABLE IF NOT EXISTS` 建表：**已部署实例不会自动加 tag**，
 升级后需手动执行 `ALTER STABLE ... ADD TAG thing_model_code NCHAR(64)` 与
 `ALTER STABLE ... ADD TAG property_code NCHAR(64)`，否则写入会因 tag 数不符被判为毒批次
