@@ -228,6 +228,10 @@ func qualityStatus(q int) ua.StatusCode {
 		return ua.StatusBadCommunicationError
 	case driver.QualityBadParse:
 		return ua.StatusBadDataEncodingInvalid
+	case driver.QualityBadStale:
+		// 源端静默（数据过期）。驱动不保留最后值（值为空），与 OPC UA
+		// BadNoCommunication 的语义一致：数据源已定义、当前不通、没有最后可用值。
+		return ua.StatusBadNoCommunication
 	case driver.QualityBad:
 		return ua.StatusBadInternalError
 	}

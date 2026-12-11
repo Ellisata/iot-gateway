@@ -27,17 +27,23 @@ type typeSig struct {
 
 // protocolSig 单个协议在注册面里的可比较指纹。
 //
-// 两项都决定工厂返回的驱动实例**具体实现哪些接口**：SerialExclusive 决定是否
-// 实现 driver.SerialExclusive，Writable 决定是否实现 driver.Writer。实例的
-// 具体类型在 driver.Create 时就固化了，事后改 Meta 不会改变既有实例 —— 所以
-// 漏掉任何一项，注册表与插件实际能力就会静默错配。
+// 三项都决定工厂返回的驱动实例**具体实现哪些接口**：SerialExclusive 决定是否
+// 实现 driver.SerialExclusive，Writable 决定是否实现 driver.Writer，Streaming
+// 决定是否实现 driver.Streamer。实例的具体类型在 driver.Create 时就固化了，
+// 事后改 Meta 不会改变既有实例 —— 所以漏掉任何一项，注册表与插件实际能力就
+// 会静默错配。
 type protocolSig struct {
 	serialExclusive bool
 	writable        bool
+	streaming       bool
 }
 
 func protocolSigOf(p driversdk.Protocol) protocolSig {
-	return protocolSig{serialExclusive: p.SerialExclusive, writable: p.Writable}
+	return protocolSig{
+		serialExclusive: p.SerialExclusive,
+		writable:        p.Writable,
+		streaming:       p.Streaming,
+	}
 }
 
 // registrationSig 是 Meta 中与 driver 运行时注册表有关的部分。
@@ -46,7 +52,7 @@ func protocolSigOf(p driversdk.Protocol) protocolSig {
 // iot_protocol 供给，而供给从不覆盖已有行，因此不参与比较。
 type registrationSig struct {
 	scope     string
-	protocols map[string]protocolSig // 协议名 → {SerialExclusive, Writable}
+	protocols map[string]protocolSig // 协议名 → {SerialExclusive, Writable, Streaming}
 	types     map[string]typeSig     // 小写内部类型名 → {Kind,Size}
 	typeMap   map[string]string      // 通用类型名 → 内部类型名
 }
@@ -117,10 +123,11 @@ func (s registrationSig) equal(o registrationSig) bool {
 //
 // 采集任务在建任务时就固化了三件事：每台设备的锁粒度（serialExclusive，见
 // collector/task.go 的 serialExclusive）、「哪些设备能建出驱动」（协议名集合），
-// 以及**驱动实例的具体类型** —— 它是否实现 driver.Writer 在 driver.Create 时
-// 就定下来了。因此 Writable 翻转也必须重建：否则 Manager 的 meta 说协议可写、
-// 界面按钮亮着，而任务里那个旧实例仍会在 `drv.(driver.Writer)` 上断言失败，
-// 表现为"能力检查通过、下发却报 protocol does not support write"。
+// 以及**驱动实例的具体类型** —— 它是否实现 driver.Writer / driver.Streamer
+// 在 driver.Create 时就定下来了。因此 Writable/Streaming 翻转也必须重建：
+// 否则 Manager 的 meta 说协议可写/可推，而任务里那个旧实例仍会在
+// `drv.(driver.Writer)` / `drv.(driver.Streamer)` 上断言失败，表现为
+// "能力检查通过、下发却报不支持"或"流从未建立"。
 //
 // 其余（类型表、TypeMap、scope）都是查询时现算的，换了立刻生效。
 // 注意这是 registrationSig 的**真子集**：只改类型表不会走到这里。
@@ -220,7 +227,7 @@ func (m *Manager) upgrade(lp *loadedPlugin, fp fileFingerprint) error {
 
 	oldSig, newSig := registrationSigOf(oldMeta), registrationSigOf(newMeta)
 	if !oldSig.equal(newSig) {
-		logger.Warn("pluginhost: 插件 %s 的注册面已变化（scope / 协议 / 序列独占 / 可写能力 / 类型 / 类型映射），将重注册驱动；"+
+		logger.Warn("pluginhost: 插件 %s 的注册面已变化（scope / 协议 / 序列独占 / 可写能力 / 推送能力 / 类型 / 类型映射），将重注册驱动；"+
 			"引用被移除协议名的设备会被跳过", base)
 
 		m.unregister(lp)

@@ -112,6 +112,7 @@ func TestQualityStatus(t *testing.T) {
 		driver.QualityBadAddress: ua.StatusBadConfigurationError,
 		driver.QualityBadComms:   ua.StatusBadCommunicationError,
 		driver.QualityBadParse:   ua.StatusBadDataEncodingInvalid,
+		driver.QualityBadStale:   ua.StatusBadNoCommunication,
 		driver.QualityBad:        ua.StatusBadInternalError,
 		// 未知子码按高 2 位归类。
 		driver.QualityGood | 3:      ua.StatusGood,

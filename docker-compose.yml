@@ -16,7 +16,7 @@ services:
         NODE_IMAGE: ${NODE_IMAGE:-node:22-alpine}
         GOLANG_IMAGE: ${GOLANG_IMAGE:-golang:1.26-alpine}
         ALPINE_IMAGE: ${ALPINE_IMAGE:-alpine:3.23.2}
-    image: iot-gateway:1.0
+    image: iot-gateway:latest
     container_name: iot-gateway
     restart: unless-stopped
     ports:

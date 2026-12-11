@@ -513,17 +513,17 @@ function pointStatusText(row) {
   return row.stale ? t('realtime.statusStale') : t('realtime.statusNormal')
 }
 
-// 质量码 → 胶囊：192 正常、低 6 位 1/2/3 是坏点位的三种成因；
+// 质量码 → 胶囊：192 正常、低 6 位 1~4 是坏点位的四种成因（地址/通信/解析/过期）；
 // 其余（含 128「不确定但可用」与未归因的 0）按中性码显示，不伪装成正常。
 function qualityClass(row) {
   if (row.quality === 192) return 'is-green'
-  if (row.quality <= 3) return 'is-rose'
+  if (row.quality <= 4) return 'is-rose'
   return 'is-gray'
 }
 
 function qualityText(row) {
   if (row.quality === 192) return t('realtime.qualityGood')
-  if (row.quality <= 3) return qualityBadText(t, row.quality)
+  if (row.quality <= 4) return qualityBadText(t, row.quality)
   return row.quality
 }
 

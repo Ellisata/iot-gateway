@@ -429,7 +429,8 @@ PLC 地址解析、区间规划、TCP/RTU 客户端、驱动），不导入任�
 可以安全地当作"这个目标不是我的设备"——它必须是单播 probe 成功的前置条件。
 如果实际实现走 UDP 却填了 `tcp`，网关会把所有单播目标在预筛阶段判死，表现为
 **扫描飞快结束、0 设备、0 错误**，两边日志都没有异常。广播与单播走不同传输的
-协议应留空。官方驱动的取值：Modbus TCP / S7 / FINS-TCP / OPC UA / MC / IEC104 是 `tcp`；
+协议应留空。官方驱动的取值：Modbus TCP / S7 / FINS-TCP / OPC UA / MC / IEC104 /
+ROS 2（rosbridge WebSocket）是 `tcp`；
 FINS-UDP / Omron CIP / Rockwell CIP 是 `udp`（ListIdentity 是 UDP，不是 TCP）。
 
 预筛只作用于非广播目标，并发与超时由网关配置（`deviceScan.prefilter*`），
@@ -718,7 +719,7 @@ Modbus 的取舍（为什么必须用 IEC `%MW` 而不是传统 `40001` 风格�
   不报错 —— 大站在网关约 7 秒的预算内扫不完属预期。另有一点与前面几份不同：它只借一次
   `Session.Do` 取到活连接，随后**在会话锁之外**等总召唤应答，不与采集侧抢锁。
 
-**同一个插件可以两种能力都声明**（S7、Rockwell.CIP、OPC.UA、DLT645、IEC104 都是），也可以只声明一种
+**同一个插件可以两种能力都声明**（S7、Rockwell.CIP、OPC.UA、DLT645、IEC104、ROS 2 都是），也可以只声明一种
 （Modbus 的 RTU 只声明 `PointDiscovery`，因为 `Discovery` 对串口是禁用的）。
 两条独立校验、两张独立的能力表，互不牵连。
 **也可以两种都不声明**（`Omron.CIP` 就只有一个 `Discovery`）—— 见
@@ -773,6 +774,7 @@ raw, err := dt.Encode(val, parseByteOrder(cfg.ByteOrder))
 | Rockwell.CIP | 0x4D | Write Tag；STRING 暂不支持 |
 | OPC.UA | Write（Value 属性） | 只写 Variable 的 Value；按点位内部类型编码为对应 Variant；只读/无权限返回 NotWritable；Method 调用与数组暂不支持 |
 | IEC104 | C_SC_NA_1 / C_DC_NA_1 / C_SE_NA/NB/NC_1 | 单点/双点命令与归一化/标度化/短浮点设定值；点位数据类型决定命令类型（bool→单点、int/float→设定值，扩展类型区分双点与三类设定值），设备级 commandMode 直接执行或选择-执行 |
+| ROS2.Bridge | controlTopic / controlServices | `controlTopic` 把单点写入合并进控制帧模板后整帧发布（可配看门狗与安全帧）；`controlServices` 把一次性命令映射为 ROS 2 Service 调用（`service:/名称[#参数路径]`，请求-应答，可拿到成功/拒绝）；两者可单用或同时使用 |
 
 ABB RWS、DL/T 645 目前只读。各插件对 STRING 等动态长度类型的写支持
 以该插件 CHANGELOG 为准（多数尚未实现编码）。

@@ -176,9 +176,10 @@ func TestRegistrationSigIgnoresCosmeticFields(t *testing.T) {
 		{"加协议", func(m *driversdk.Meta) { m.Protocols = append(m.Protocols, driversdk.Protocol{Name: "Acme.UDP"}) }},
 		{"改协议名", func(m *driversdk.Meta) { m.Protocols[0].Name = "Acme.TCP2" }},
 		{"翻转 SerialExclusive", func(m *driversdk.Meta) { m.Protocols[0].SerialExclusive = true }},
-		// Writable 决定工厂返回的实例是否实现 driver.Writer，必须参与比对。
-		// 漏掉它时热升级只更新 lp.meta：能力检查说可写，而既有实例仍只读。
+		// Writable/Streaming 决定工厂返回的实例是否实现对应可选接口，必须参与比对。
+		// 漏掉时热升级只更新 lp.meta：能力检查说可写/可推，而既有实例仍不带接口。
 		{"翻转 Writable", func(m *driversdk.Meta) { m.Protocols[0].Writable = true }},
+		{"翻转 Streaming", func(m *driversdk.Meta) { m.Protocols[0].Streaming = true }},
 		{"加类型", func(m *driversdk.Meta) {
 			m.Types = append(m.Types, &driver.DataType{Name: "int32", Kind: driver.KindInt, Size: 4})
 		}},
@@ -201,12 +202,13 @@ func TestRegistrationSigIgnoresCosmeticFields(t *testing.T) {
 	}
 }
 
-// TestNeedsTaskRebuild 只有「协议名集合」「SerialExclusive」与「Writable」
-// 才需要重建采集任务。
+// TestNeedsTaskRebuild 只有「协议名集合」「SerialExclusive」「Writable」与
+// 「Streaming」才需要重建采集任务。
 //
-// 采集任务在建任务时就固化了这三件事（collector.serialExclusive、
-// 「哪些设备能建出驱动」、驱动实例是否实现 driver.Writer）；类型表 / TypeMap /
-// scope 都是查询时现算的。判宽的代价是每次改类型都白白中断全部采集。
+// 采集任务在建任务时就固化了这几件事（collector.serialExclusive、
+// 「哪些设备能建出驱动」、驱动实例是否实现 driver.Writer / driver.Streamer）；
+// 类型表 / TypeMap / scope 都是查询时现算的。判宽的代价是每次改类型都白白
+// 中断全部采集。
 func TestNeedsTaskRebuild(t *testing.T) {
 	meta := func(scope string, protocols ...driversdk.Protocol) driversdk.Meta {
 		return driversdk.Meta{Scope: scope, Protocols: protocols}
@@ -226,8 +228,9 @@ func TestNeedsTaskRebuild(t *testing.T) {
 		{"删协议", meta("a", tcp, rtu), meta("a", tcp), true},
 		{"换协议名", meta("a", tcp), meta("a", rtu), true},
 		{"翻转 SerialExclusive", meta("a", tcp), meta("a", driversdk.Protocol{Name: "Acme.TCP", SerialExclusive: true}), true},
-		// 既有驱动的具体类型在创建时就定死了；不重建任务，旧实例永远不是 Writer。
+		// 既有驱动的具体类型在创建时就定死了；不重建任务，旧实例永远不是 Writer/Streamer。
 		{"翻转 Writable", meta("a", tcp), meta("a", driversdk.Protocol{Name: "Acme.TCP", Writable: true}), true},
+		{"翻转 Streaming", meta("a", tcp), meta("a", driversdk.Protocol{Name: "Acme.TCP", Streaming: true}), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -731,6 +734,47 @@ func TestManagerUpgradeWritableChangeReRegistersAndRebuildsTask(t *testing.T) {
 
 	// 既有实例不会凭空长出 Write，必须靠任务重建换成新实例。
 	waitFor(t, 3*time.Second, "Writable 变化触发采集任务重建", func() bool {
+		return reload.calls.Load() == 1
+	})
+	time.Sleep(200 * time.Millisecond)
+	if n := reload.calls.Load(); n != 1 {
+		t.Errorf("应恰好刷新 1 次（防抖后），实际 %d 次", n)
+	}
+}
+
+// TestManagerUpgradeStreamingChangeReRegistersAndRebuildsTask 与 Writable 同构：
+// 只读协议换成可推送时，必须同时重注册驱动并重建采集任务。否则 Manager 的
+// meta 说可推、采集任务里那个旧实例却仍没有 Stream 方法，流永远不会建立。
+func TestManagerUpgradeStreamingChangeReRegistersAndRebuildsTask(t *testing.T) {
+	reload := &fakeReloader{}
+	m, _, dir := newTestManager(t, reload)
+	startWithRunningReloader(t, m, reload)
+
+	before, err := driver.Create(fixtureProtocol)
+	if err != nil {
+		t.Fatalf("driver.Create: %v", err)
+	}
+	if _, ok := before.(driver.Streamer); ok {
+		t.Fatal("升级前协议未声明 Streaming，实例不应实现 driver.Streamer")
+	}
+
+	setFixtureEnv(t, m, envFixtureVariant+"=streaming")
+	replacePluginBinary(t, fixturePluginPath(t, dir))
+	m.Reload()
+
+	if got := m.Status()[0].Upgrades; got != 1 {
+		t.Fatalf("Upgrades = %d, want 1", got)
+	}
+
+	after, err := driver.Create(fixtureProtocol)
+	if err != nil {
+		t.Fatalf("driver.Create: %v", err)
+	}
+	if _, ok := after.(driver.Streamer); !ok {
+		t.Error("Streaming 翻转后新建的实例必须实现 driver.Streamer —— 注册表仍是旧工厂")
+	}
+
+	waitFor(t, 3*time.Second, "Streaming 变化触发采集任务重建", func() bool {
 		return reload.calls.Load() == 1
 	})
 	time.Sleep(200 * time.Millisecond)

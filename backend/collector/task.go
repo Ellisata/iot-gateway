@@ -4,6 +4,7 @@
 package collector
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -76,6 +77,12 @@ type gatewayTask struct {
 	drivers map[string]driver.Driver // deviceID -> protocol driver
 	groups  []*frequencyGroup        // 按采集频率分组的采集任务
 
+	// allAddrs / addrByID 该设备参与采集的全部点位。
+	// 构建期写定、之后只读：allAddrs 用于建立事件流，addrByID 用于把流事件
+	// （只含变化点位、顺序任意）对齐回点位元数据。两者都不含只写点位。
+	allAddrs map[string][]po.DeviceAddress
+	addrByID map[string]map[string]po.DeviceAddress
+
 	// addrNameMap: deviceID -> addressID -> addressName（快速名称查找）
 	addrNameMap map[string]map[string]string
 	// addrLabelMap: deviceID -> addressID -> 地址 name 的中文说明（如温度、电流）
@@ -143,6 +150,15 @@ type gatewayTask struct {
 	// readErrLog: deviceID -> 上次记录过的失败文案。同一台设备连续失败且原因未变时
 	// 不重复记录；成功后清除（见 logReadError / clearReadErrLocked）。
 	readErrLog map[string]string
+	// streamErrLog: deviceID -> 上次记录的流建立失败文案（理由同 readErrLog）。
+	streamErrLog map[string]string
+
+	// 事件推送状态。
+	// streaming 为 true 时该设备的周期轮询被跳过；流建立失败/结束后恢复轮询。
+	streamMu     sync.Mutex
+	streaming    map[string]bool
+	streamCtx    context.Context
+	streamCancel context.CancelFunc
 	// reconnectLog: deviceID -> 重连日志的限流状态（见 logReconnect）。
 	reconnectLog   map[string]reconnectLogState
 	errorCount     int
@@ -409,6 +425,8 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 	addrModelCodes := make(map[string]string)                     // addressID -> 物模型编码
 	addrGroupIDs := make(map[string]string)                       // addressID -> 采集组 ID
 	addrTransforms := make(map[string]compiledTransform)          // addressID -> 工程量变换
+	allAddrs := make(map[string][]po.DeviceAddress)               // deviceID -> 参与采集的全部点位
+	addrByID := make(map[string]map[string]po.DeviceAddress)      // deviceID -> addressID -> 点位
 
 	for _, dev := range devices {
 		if _, ok := drvMap[dev.ID]; !ok {
@@ -483,6 +501,13 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 
 			addrNameMap[dev.ID][addr.ID] = addr.Name
 			addrLabelMap[dev.ID][addr.ID] = addr.Label
+			// 流事件的点位集合与轮询完全一致（同一份过滤结果），否则降级前后
+			// 会看到不同的点位。构建期写定，之后只读。
+			allAddrs[dev.ID] = append(allAddrs[dev.ID], *addr)
+			if addrByID[dev.ID] == nil {
+				addrByID[dev.ID] = make(map[string]po.DeviceAddress)
+			}
+			addrByID[dev.ID][addr.ID] = *addr
 
 			// 点位绑定的属性决定记录里的属性编码与物模型编码；属性可以来自任意模型。
 			if addr.PropertyID != "" {
@@ -503,6 +528,8 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 	task := &gatewayTask{
 		devices:        devices,
 		drivers:        drvMap,
+		allAddrs:       allAddrs,
+		addrByID:       addrByID,
 		lockKeys:       lockKeys,
 		addrNameMap:    addrNameMap,
 		addrLabelMap:   addrLabelMap,
@@ -519,6 +546,8 @@ func newGatewayTask(db *gorm.DB, sink RecordSink, pool *workerPool.WorkerPool, s
 		pointValueSink: pointValueSink,
 		pool:           pool,
 		lastSuccessAt:  make(map[string]time.Time),
+		streaming:      make(map[string]bool),
+		streamErrLog:   make(map[string]string),
 		quit:           make(chan struct{}),
 	}
 
@@ -561,10 +590,12 @@ func (t *gatewayTask) Start() {
 	t.running = true
 	t.errorCount = 0
 	t.consecutiveErr = 0
+	t.streamCtx, t.streamCancel = context.WithCancel(context.Background())
 
 	for _, g := range t.groups {
 		go g.runLoop()
 	}
+	t.startStreams()
 
 	logger.Info("collector: started task with %d frequency groups, %d devices",
 		len(t.groups), len(t.drivers))
@@ -579,6 +610,10 @@ func (t *gatewayTask) Stop() {
 	}
 	t.running = false
 	close(t.quit)
+	// 取消事件流的长轮询：否则 pump 会等到下一次 RPC 超时才退出，Stop 被拖住。
+	if t.streamCancel != nil {
+		t.streamCancel()
+	}
 	// 关键：不能在持有 t.mu 时等待 g.done。
 	// doPollDevice 内部需要 t.mu 更新 lastPollTime/lastSuccessTime/errorCount，
 	// 否则采集协程会阻塞在锁上而永不退出，导致 Stop 死锁、旧任务无法真正停止。
@@ -803,6 +838,11 @@ func (g *frequencyGroup) schedulePoll() {
 // tryScheduleDevice 提交单台设备的轮询任务。
 // 同组同设备已有一个在途轮询时跳过本轮（防慢设备轮询堆积）；workerPool 满时丢弃本轮。
 func (g *frequencyGroup) tryScheduleDevice(deviceID string, addrs []po.DeviceAddress) {
+	// 流健康时跳过这台设备的周期轮询。流结束/建立失败后 streaming 置回 false，
+	// 下一轮 ticker 自动恢复轮询 —— 这就是"订阅失效自动降级"。
+	if g.task.isStreaming(deviceID) {
+		return
+	}
 	g.inflightMu.Lock()
 	if g.inflight == nil {
 		g.inflight = make(map[string]bool)
@@ -871,6 +911,204 @@ func (g *frequencyGroup) doPoll() {
 func serialExclusive(d driver.Driver) bool {
 	se, ok := d.(driver.SerialExclusive)
 	return ok && se.SerialExclusive()
+}
+
+// startStreams 为声明了 driver.Streamer 的设备各起一个事件 pump。
+//
+// 只对"有驱动且有可采集点位"的设备建立流；串口独占驱动也可以有流（事件生产
+// 不占用总线，驱动内部的 Read/Write 仍由它自己串行化）。
+func (t *gatewayTask) startStreams() {
+	for deviceID, drv := range t.drivers {
+		st, ok := drv.(driver.Streamer)
+		if !ok {
+			continue
+		}
+		addrs := t.allAddrs[deviceID]
+		if len(addrs) == 0 {
+			continue
+		}
+		t.wg.Add(1)
+		go t.streamDevice(deviceID, st, addrs)
+	}
+}
+
+// streamDevice 维护一台设备的流：连上 → 建流 → 消费事件 → 断开后重试。
+//
+// 流活跃期间 frequencyGroup 跳过该设备的轮询；流建立失败或结束后
+// streaming 置回 false，轮询自动恢复。连接仍由 ensureConnected 建立/退避，
+// 因此流不会绕过既有的重连策略。
+func (t *gatewayTask) streamDevice(deviceID string, st driver.Streamer, addrs []po.DeviceAddress) {
+	defer t.wg.Done()
+
+	ctx := t.streamCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dev := t.findDevice(deviceID)
+	drv := t.GetDriver(deviceID)
+	if dev == nil || drv == nil {
+		return
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		dm := t.deviceLock(deviceID)
+		dm.Lock()
+		ok := t.ensureConnected(drv, dev)
+		dm.Unlock()
+		if !ok {
+			// 连接失败/退避中：轮询仍在运行（streaming=false），由它上报状态。
+			if !sleepCtx(ctx, 500*time.Millisecond) {
+				return
+			}
+			continue
+		}
+
+		ch, err := st.Stream(ctx, driveradapter.FromPOs(addrs))
+		if err != nil {
+			t.logStreamError(dev, err)
+			if !sleepCtx(ctx, time.Second) {
+				return
+			}
+			continue
+		}
+		t.clearStreamError(deviceID)
+		t.setStreaming(deviceID, true)
+		t.consumeStream(ctx, dev, ch)
+		t.setStreaming(deviceID, false)
+
+		// 流断开：轮询会在下一个 ticker 恢复。短暂退避避免立即重建风暴。
+		if !sleepCtx(ctx, 200*time.Millisecond) {
+			return
+		}
+	}
+}
+
+// consumeStream 消费事件直到 channel 关闭或 ctx 取消。
+//
+// reportState 按秒节流：状态接收者面向报警，不需要 100Hz 的"仍在线"。
+func (t *gatewayTask) consumeStream(ctx context.Context, dev *po.Device, ch <-chan driver.StreamEvent) {
+	var lastState time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			t.handleStreamEvent(dev, ev)
+			if time.Since(lastState) >= time.Second {
+				t.reportState(dev, true)
+				lastState = time.Now()
+			}
+		}
+	}
+}
+
+// handleStreamEvent 把一批事件转成记录并分发。
+//
+// 事件可以只含变化点位、顺序任意：按 DeviceAddressID 找回点位后交给 toRecords
+// （未对齐时它本来就会回退 map 查询）。reportPointValues 需要与记录同序的
+// addrs，因此单独构造 matched。
+func (t *gatewayTask) handleStreamEvent(dev *po.Device, ev driver.StreamEvent) {
+	now := time.Now()
+	t.mu.Lock()
+	t.lastPollTime = now
+	t.lastSuccessTime = now
+	t.consecutiveErr = 0
+	if t.lastSuccessAt == nil {
+		t.lastSuccessAt = make(map[string]time.Time)
+	}
+	t.lastSuccessAt[dev.ID] = now
+	t.clearReadErrLocked(dev.ID)
+	t.mu.Unlock()
+
+	if len(ev.Results) == 0 {
+		return
+	}
+
+	byID := t.addrByID[dev.ID]
+	matched := make([]po.DeviceAddress, 0, len(ev.Results))
+	results := make([]driver.ReadResult, 0, len(ev.Results))
+	for _, r := range ev.Results {
+		a, ok := byID[r.DeviceAddressID]
+		if !ok {
+			// 未知点位 id：正常驱动不会返回。丢掉它，避免把一条记错点位的
+			// 记录推进时序库；Read 侧由 pluginhost 的多重集校验挡住同类问题。
+			continue
+		}
+		matched = append(matched, a)
+		results = append(results, r)
+	}
+	if len(results) == 0 {
+		return
+	}
+
+	recs := t.toRecords(dev, matched, results)
+	// 与轮询路径同一处理顺序：质量/阈值先于推送，避免慢下游让报警滞后。
+	t.reportPointQuality(dev, recs)
+	t.reportPointValues(dev, matched, recs)
+	if t.sink != nil && len(recs) > 0 {
+		t.sink.PushRecords(recs)
+	}
+}
+
+func (t *gatewayTask) setStreaming(deviceID string, active bool) {
+	t.streamMu.Lock()
+	if t.streaming == nil {
+		t.streaming = make(map[string]bool)
+	}
+	if active {
+		t.streaming[deviceID] = true
+	} else {
+		delete(t.streaming, deviceID)
+	}
+	t.streamMu.Unlock()
+}
+
+func (t *gatewayTask) isStreaming(deviceID string) bool {
+	t.streamMu.Lock()
+	defer t.streamMu.Unlock()
+	return t.streaming[deviceID]
+}
+
+// logStreamError 与 logReadError 同一策略：同一台设备的原因不变时不重复记。
+func (t *gatewayTask) logStreamError(dev *po.Device, err error) {
+	text := err.Error()
+	t.mu.Lock()
+	if t.streamErrLog == nil {
+		t.streamErrLog = make(map[string]string)
+	}
+	prev, seen := t.streamErrLog[dev.ID]
+	t.streamErrLog[dev.ID] = text
+	t.mu.Unlock()
+	if !seen || prev != text {
+		logger.Warn("collector: device %s stream failed: %v", dev.Name, err)
+	}
+}
+
+func (t *gatewayTask) clearStreamError(deviceID string) {
+	t.mu.Lock()
+	delete(t.streamErrLog, deviceID)
+	t.mu.Unlock()
+}
+
+// sleepCtx 等待 d，ctx 取消时返回 false。
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // doPollDevice 采集单台设备本频率分组下的点位（独占串行总线路径）。
@@ -1103,6 +1341,7 @@ func (t *gatewayTask) toRecords(dev *po.Device, addrs []po.DeviceAddress, result
 			Kind:               kind,
 			Protocol:           protocol,
 			Quality:            r.Quality,
+			CollectedAt:        collectedAtFromMillis(r.TimestampMS),
 			ThingModelCode:     t.addrModelCodes[r.DeviceAddressID],
 			PropertyCode:       t.addrPropCodes[r.DeviceAddressID],
 			GroupID:            groupID,

@@ -18,6 +18,7 @@
 
 | 文件 | 说明 | 语言 |
 |---|---|---|
+| [details.md](details.md) | README 细节补充：各协议专属说明、插件加载与打包、MQTT 订阅规则、升级细则、许可证 FAQ | 中文 / [English](details.en.md) |
 | [driver-plugins.md](driver-plugins.md) | 进程外协议驱动插件：编写、多协议、生命周期与自愈、热升级、安全、排错 | 中文 |
 | [version-compatibility.md](version-compatibility.md) | 网关、官方驱动与 SDK 的版本关系：唯一兼容判据、发行配对矩阵、升级规则 | 中文 |
 | [dsh-plugin-capability-report.md](dsh-plugin-capability-report.md) | 面向 DSH 插件对接的网关能力清单（含 `/agentApi/*` 只读/写接口分类，逐条附源码位置） | 中文 |
@@ -27,7 +28,7 @@
 
 | 位置 | 说明 | 语言 |
 |---|---|---|
-| [README.md](../README.md) / [README.en.md](../README.en.md) | 项目介绍、功能、协议与通道、部署、配置、FAQ | 中文 / English |
+| [README.md](../README.md) / [README.en.md](../README.en.md) | 项目介绍、快速试用、特性、协议与通道、部署、配置、文档导航 | 中文 / English |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | 提 Issue / PR、开发环境、典型贡献场景 | 中文 / English |
 | [SECURITY.md](../SECURITY.md) | 漏洞报告渠道与部署加固建议（含插件信任边界） | 中文 / English |
 | [CHANGELOG.md](../CHANGELOG.md) | 版本变更记录（Keep a Changelog 格式） | 中文 / English |
@@ -53,11 +54,12 @@
 
 | Document | Contents | Language |
 |---|---|---|
+| [Detailed notes](details.en.md) | Details behind the README: protocol-specific notes, plugin loading and packaging, MQTT subscription rules, upgrade notes, license FAQ | English / [中文](details.md) |
 | [Driver plugin guide](driver-plugins.md) | Out-of-process protocol plugins: authoring, multi-protocol, lifecycle & self-healing, hot upgrade, security, troubleshooting | Chinese |
 | [Version compatibility](version-compatibility.md) | Gateway / official drivers / SDK version relationship: the single compatibility gate, release pairing matrix and upgrade rules | Chinese |
 | [DSH capability report](dsh-plugin-capability-report.md) | Gateway capability inventory for DSH integration (incl. the `/agentApi/*` read/probe/write surface, with source locations) | Chinese |
 | [images/](images/) | Console demo GIFs and screenshots used by the README (one set per locale: `demo.{zh,en}.gif`, `dashboard.{zh,en}.png`) | — |
-| [README](../README.en.md) | Overview, features, protocols & channels, deployment, configuration, FAQ | English |
+| [README](../README.en.md) | Overview, quick start, features, protocols & channels, deployment, configuration, doc index | English |
 | [CONTRIBUTING](../CONTRIBUTING.md) | Filing issues/PRs, dev setup, common contribution scenarios | English |
 | [SECURITY](../SECURITY.md) | Vulnerability reporting and deployment hardening (incl. the plugin trust boundary) | English |
 | [Push payload contract](../backend/specs/push-payload.en.md) | Field semantics and parsing conventions for pushed data | English |

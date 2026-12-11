@@ -165,9 +165,11 @@ func (t *Tracker) Report(targetID, targetName string, ok bool) {
 // 所属设备（deviceID）。后者是为「删除/停用设备时连同清掉其点位的活跃报警」
 // 反查用的 —— 点位的 target_id 是点位自身，看不回设备。
 //
-// 调用方必须**已经定性**：只对 address / parse 这类「设备是好的、点位本身
-// 有问题」的成因报 false。成因不明（comms / 空串）时不要调用本方法 ——
-// 不调用就是"中性"，状态机保持原状。见 PointEngine 的策略说明。
+// 调用方必须**已经定性**：只对 address / parse / stale 这类已定性的成因报
+// false。成因不明（comms / 空串）时不要调用本方法 —— 不调用就是"中性"，
+// 状态机保持原状。stale（数据过期）按"连续失败 N 次"去抖，因此订阅类驱动
+// 在持续静默期间要按窗口重复上报，只发翻转边沿永远累计不到阈值。
+// 见 PointEngine 的策略说明。
 func (t *Tracker) ReportQuality(pointID, pointName, detail, deviceID string, ok bool) {
 	t.report(pointID, pointName, detail, deviceID, ok)
 }

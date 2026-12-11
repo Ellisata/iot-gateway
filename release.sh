@@ -23,6 +23,18 @@ cd "$ROOT"
 VERSION="${1:-$(git describe --tags --abbrev=0 2>/dev/null || echo dev)}"
 echo "==> 版本: $VERSION"
 
+# 发行构建必须从已发布 tag 解析 SDK，而不是本地 go.work 检出的源码：
+# 工作区会静默把未发布的 SDK 链进二进制，MANIFEST.json 却写着已发布版本。
+export GOWORK=off
+
+# ---------- 配对矩阵：文档表格必须与 compatibility.json 一致 ----------
+# 逐平台的 MANIFEST 还会校验本次构建输入等于矩阵最新一行；这里先卡住文档漂移。
+echo "==> 校验发行配对矩阵 ..."
+(cd "$ROOT/backend" && go run ./cmd/compatdoc -root "$ROOT" -expect-gateway "$VERSION") || {
+  echo "[FAIL] compatibility.json 与 docs/version-compatibility.md 不一致，见上方提示"
+  exit 1
+}
+
 # ---------- 优先使用 GNU tar（保留可执行权限，Windows 自带 bsdtar 不保留）----------
 TAR=tar
 if ! tar --version 2>/dev/null | grep -q GNU; then
@@ -142,8 +154,8 @@ build_one() {
 
   # 包内 MANIFEST.json：网关/SDK/驱动/线协议版本 + 每个插件的 sha256。
   "$MANIFEST_TOOL" -out "$OUT/MANIFEST.json" -gateway "$VERSION" \
-    -drivers-file "$ROOT/drivers.version" -os "$os" -arch "$arch" \
-    -plugins "$OUT/plugins" || exit 1
+    -drivers-file "$ROOT/drivers.version" -compat "$ROOT/compatibility.json" \
+    -os "$os" -arch "$arch" -plugins "$OUT/plugins" || exit 1
 
   if [ "$os" = "windows" ]; then
     # Windows: zip（二进制 + 插件 + 清单 + 安装卸载脚本 + LICENSE）

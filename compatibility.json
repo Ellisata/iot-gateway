@@ -1,0 +1,140 @@
+{
+  "frameMagic": "IGP2",
+  "releases": [
+    {
+      "gateway": "v0.2.0",
+      "drivers": "v0.1.0",
+      "sdk": "v0.1.0",
+      "apiVersion": 4,
+      "plugins": 9,
+      "protocols": 15,
+      "notes": "发行版"
+    },
+    {
+      "gateway": "v0.3.0",
+      "drivers": "v0.1.0",
+      "sdk": "v0.1.0",
+      "apiVersion": 4,
+      "plugins": 9,
+      "protocols": 15,
+      "notes": "SDK 与官方驱动拆仓、`/agentApi` 运行开关"
+    },
+    {
+      "gateway": "v0.4.0",
+      "drivers": "v0.2.0",
+      "sdk": "v0.2.0",
+      "apiVersion": 4,
+      "plugins": 9,
+      "protocols": 15,
+      "notes": "驱动动态表单与扫描元数据支持中英切换"
+    },
+    {
+      "gateway": "v0.5.0",
+      "drivers": "v0.3.0",
+      "sdk": "v0.3.0",
+      "apiVersion": 4,
+      "plugins": 9,
+      "protocols": 15,
+      "notes": "在线控制下发、物模型绑定、分批续扫"
+    },
+    {
+      "gateway": "v0.6.0",
+      "drivers": "v0.3.0",
+      "sdk": "v0.3.0",
+      "apiVersion": 4,
+      "plugins": 9,
+      "protocols": 15,
+      "notes": "采集组与分组推送、稳定编码与主题模板、物模型导入、推送监控"
+    },
+    {
+      "gateway": "v0.7.0",
+      "drivers": "v0.3.0",
+      "sdk": "v0.3.0",
+      "apiVersion": 4,
+      "plugins": 9,
+      "protocols": 15,
+      "notes": "事件触发采集规则（DNF 条件、按设备隔离执行、实时监控）、OPC UA 通道监控（当前离线发行版）"
+    },
+    {
+      "gateway": "v0.8.0",
+      "drivers": "v0.4.0",
+      "sdk": "v0.4.0",
+      "apiVersion": 4,
+      "plugins": 9,
+      "protocols": 15,
+      "notes": "设备扫描 TCP 可达性预筛（`DiscoverySpec.Transport`，可选字段）、扫描并发默认 8→32 / 上限 32→128、扫描剩余批次自动续扫"
+    },
+    {
+      "gateway": "v0.8.1",
+      "drivers": "v0.4.0",
+      "sdk": "v0.4.0",
+      "apiVersion": 4,
+      "plugins": 9,
+      "protocols": 15,
+      "notes": "Kafka 推送通道、开放接口报警明细 / 订阅设备点位同步 / 物模型批量 upsert 与删除、按协议生成设备导入模板与扫描结果导出、采集组与设备/点位被引用时拒绝删除"
+    },
+    {
+      "gateway": "v0.8.2",
+      "drivers": "v0.4.0",
+      "sdk": "v0.4.0",
+      "apiVersion": 4,
+      "plugins": 9,
+      "protocols": 15,
+      "notes": "点位级工程量变换、开放接口配置同步 / 推送通道连通性测试与运行状态 / 实时快照 / 控制能力 / 连接测试 / 设备扫描 / 插件二进制下发、实时写值区分原始值与工程值"
+    },
+    {
+      "gateway": "v0.8.3",
+      "drivers": "v0.4.1",
+      "sdk": "v0.4.0",
+      "apiVersion": 4,
+      "plugins": 10,
+      "protocols": 16,
+      "notes": "本机数据备份与恢复、物模型绑定管理、协议插件卸载、FANUC.CIP 驱动（含扫描与块读）与 OPC UA 控制下发、数据目录独占锁"
+    },
+    {
+      "gateway": "v0.8.4",
+      "drivers": "v0.5.0",
+      "sdk": "v0.5.0",
+      "apiVersion": 4,
+      "plugins": 10,
+      "protocols": 16,
+      "notes": "同一物理串口跨设备共享总线锁、跨协议插件共用物理口（串口代理，纯增量、`APIVersion` 保持 4 不进位）"
+    },
+    {
+      "gateway": "v0.8.5",
+      "drivers": "v0.5.0",
+      "sdk": "v0.5.0",
+      "apiVersion": 4,
+      "plugins": 10,
+      "protocols": 16,
+      "notes": "物模型属性独立页与属性级控制、Apache IoTDB 2.x 推送通道、时序入库组件独立为 `tsdb` 模块、物模型不再绑定设备与推送按模型拆帧"
+    },
+    {
+      "gateway": "v0.8.6",
+      "drivers": "v0.6.1",
+      "sdk": "v0.6.0",
+      "apiVersion": 5,
+      "plugins": 10,
+      "protocols": 16,
+      "notes": "点位级字节序布局（Modbus 与欧姆龙 FINS）、属性与点位严格 1:1、模型标识/属性标识符可改名、物模型复制与主从工作台；`APIVersion` 4 → 5，全部插件必须重编"
+    },
+    {
+      "gateway": "v0.8.7",
+      "drivers": "v0.6.2",
+      "sdk": "v0.6.0",
+      "apiVersion": 5,
+      "plugins": 11,
+      "protocols": 17,
+      "notes": "IEC 60870-5-104 驱动（设备扫描 / 点位扫描 / 控制下发）、设备扫描结果去掉「连接配置」列"
+    },
+    {
+      "gateway": "v0.9.0",
+      "drivers": "v0.7.0",
+      "sdk": "v0.7.1",
+      "apiVersion": 6,
+      "plugins": 12,
+      "protocols": 18,
+      "notes": "ROS 2 驱动（事件推送 / 源端时间戳 / 设备与点位扫描 / 控制服务）、驱动事件推送与源端时间戳、过期质量子码 `QualityBadStale`；`APIVersion` 5 → 6，全部插件必须重编"
+    }
+  ]
+}

@@ -1099,6 +1099,7 @@ const QUALITY_OPTIONS = [
   { value: '1', labelKey: 'subscription.qualityBadAddress' },
   { value: '2', labelKey: 'subscription.qualityBadComms' },
   { value: '3', labelKey: 'subscription.qualityBadParse' },
+  { value: '4', labelKey: 'subscription.qualityBadStale' },
 ]
 
 function targetOptions(fieldKey) {

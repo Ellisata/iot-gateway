@@ -117,6 +117,35 @@ func TestPointAlarmIgnoresNonAttributableQualities(t *testing.T) {
 	}
 }
 
+// TestPointAlarmRaisesOnStale 数据过期是定性、可恢复的故障，必须计入失败：
+// 发布者真的停掉时，链路上没有别的信号能报出来。去抖沿用"连续失败 N 次"，
+// 单次窗口抖动不会点亮报警；读到新值（Good）立即恢复。
+func TestPointAlarmRaisesOnStale(t *testing.T) {
+	e, db := newPointEngine(t)
+
+	for i := 0; i < 2; i++ {
+		e.ReportPointQuality("dev-1", "1#炉", "pt-1", "温度", driver.QualityBadStale)
+	}
+	if n := countAlarms(t, db, "pt-1", "", ""); n != 0 {
+		t.Fatalf("阈值前不应报警，实际 %d 条", n)
+	}
+
+	e.ReportPointQuality("dev-1", "1#炉", "pt-1", "温度", driver.QualityBadStale)
+
+	a := pointAlarm(t, db, "pt-1", TypeQuality)
+	if a.Status != StatusActive || !strings.Contains(a.Content, "数据过期") {
+		t.Fatalf("报警 = %+v，期望 active 且带「数据过期」", a)
+	}
+
+	e.ReportPointQuality("dev-1", "1#炉", "pt-1", "温度", driver.QualityGood)
+	if n := countAlarms(t, db, "pt-1", TypeQuality, StatusActive); n != 0 {
+		t.Fatalf("恢复后 active 应清除，实际 %d", n)
+	}
+	if n := countAlarms(t, db, "pt-1", TypeRecover, ""); n != 1 {
+		t.Fatalf("恢复应写一条恢复记录，实际 %d", n)
+	}
+}
+
 // TestPointAlarmNeutralDoesNotRecover 中性信号不得"顺手恢复"已有报警。
 //
 // 不调用状态机（而非调用 ok=true）才是正确的中性语义：一个已确认地址不存在的

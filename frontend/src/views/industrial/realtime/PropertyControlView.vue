@@ -571,13 +571,13 @@ function deviceOnlineText(row) {
 
 function qualityClass(row) {
   if (row.quality === 192) return 'is-green'
-  if (row.quality <= 3) return 'is-rose'
+  if (row.quality <= 4) return 'is-rose'
   return 'is-gray'
 }
 
 function qualityText(row) {
   if (row.quality === 192) return t('realtime.qualityGood')
-  if (row.quality <= 3) return qualityBadText(t, row.quality)
+  if (row.quality <= 4) return qualityBadText(t, row.quality)
   return row.quality
 }
 

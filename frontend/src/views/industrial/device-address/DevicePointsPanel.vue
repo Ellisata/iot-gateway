@@ -574,16 +574,16 @@ function liveOf(row) {
   return liveValues.value[row.id] || {}
 }
 
-// 质量优先于新鲜度：地址错误/通讯失败比「值过期」更能解释为什么没有数
+// 质量优先于新鲜度：地址错误/通讯失败/数据过期比「值过期」更能解释为什么没有数
 function livePillClass(live) {
-  if (live.quality <= 3) return 'is-rose'
+  if (live.quality <= 4) return 'is-rose'
   if (live.stale) return 'is-amber'
   if (live.quality === 192) return 'is-green'
   return 'is-gray'
 }
 
 function livePillText(live) {
-  if (live.quality <= 3) return qualityBadText(t, live.quality)
+  if (live.quality <= 4) return qualityBadText(t, live.quality)
   if (live.stale) return t('deviceAddress.liveStale')
   if (live.quality === 192) return t('deviceAddress.liveNormal')
   return String(live.quality)

@@ -46,6 +46,12 @@ type remoteDriver struct {
 	mu      sync.Mutex
 	session uint64 // 0 = 未分配
 
+	// 事件推送状态。streaming 防止同一设备建立两条流（长轮询会重复消费
+	// 同一批事件）；streamCancel 让 Close/Connect 能立刻叫停 in-flight next。
+	streaming    atomic.Bool
+	streamMu     sync.Mutex
+	streamCancel context.CancelFunc
+
 	connected atomic.Bool
 	// epochAt 建立当前会话时**实际对话的那个客户端**的世代号。
 	//
@@ -269,6 +275,10 @@ func (d *remoteDriver) Close() error {
 
 // closeSession 释放当前会话（best-effort），并把本驱动标记为未连接。
 func (d *remoteDriver) closeSession(parent context.Context) {
+	// 先叫停长轮询：会话关闭后它会在下一次 next 拿到 unknown session，
+	// 但主动取消能让它立刻退出，不必等到 RPC 超时。
+	d.stopStream()
+
 	d.mu.Lock()
 	sess := d.session
 	d.session = 0

@@ -41,6 +41,12 @@ jobs:
         working-directory: backend
         run: go vet ./...
 
+      # 配对矩阵的真源是仓库根 compatibility.json，文档表格由 compatdoc 生成。
+      # 这一步同时校验 JSON 的追加不变量和「表格没跟上 JSON」的漂移。
+      - name: Compatibility matrix matches compatibility.json
+        working-directory: backend
+        run: go run ./cmd/compatdoc -root ..
+
       # PR 上跳过需要编译真实插件产物的集成测试（它们都会检查 testing.Short()），
       # 插件冒烟交给下面的 modbus-plugin job；master push / 手动触发跑全量。
       - name: go test (PR)

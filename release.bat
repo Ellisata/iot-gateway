@@ -56,6 +56,24 @@ for /f "usebackq delims=" %%v in (`git describe --tags --abbrev^=0 2^>nul`) do s
 if "%VERSION%"=="" set "VERSION=dev"
 echo ==^> Version: %VERSION%
 
+:: Release builds must resolve the SDK from its released tag, not from a local
+:: go.work checkout. Without this a monorepo workspace silently links unpublished
+:: SDK source while MANIFEST.json claims the released version.
+set "GOWORK=off"
+
+:: ---------- Pairing matrix ----------
+:: The docs table must match compatibility.json; the per-platform MANIFEST later
+:: checks that this build's versions equal its latest row.
+echo ==^> Checking release pairing matrix ...
+pushd "%ROOT%\backend"
+go run .\cmd\compatdoc -root "%ROOT%" -expect-gateway "%VERSION%"
+if errorlevel 1 (
+    popd
+    echo [FAIL] compatibility.json and docs\version-compatibility.md are out of sync
+    goto :fail
+)
+popd
+
 :: ---------- Packaging tools ----------
 :: TAR/TAR_OPTS: used for the Linux archives. ZIP_TAR: used for the Windows
 :: archive (the bundled Windows tar.exe -a).
@@ -266,7 +284,7 @@ if errorlevel 1 (
 )
 
 :: Package manifest: gateway/SDK/driver/wire versions plus every plugin sha256.
-"%MANIFEST_TOOL%" -out "%OUT%\MANIFEST.json" -gateway "%VERSION%" -drivers-file "%ROOT%\drivers.version" -os "%BO_OS%" -arch "%BO_ARCH%" -plugins "%OUT%\plugins"
+"%MANIFEST_TOOL%" -out "%OUT%\MANIFEST.json" -gateway "%VERSION%" -drivers-file "%ROOT%\drivers.version" -compat "%ROOT%\compatibility.json" -os "%BO_OS%" -arch "%BO_ARCH%" -plugins "%OUT%\plugins"
 if errorlevel 1 (
     echo [FAIL] %BO_OS%/%BO_ARCH% manifest generation failed
     endlocal & exit /b 1

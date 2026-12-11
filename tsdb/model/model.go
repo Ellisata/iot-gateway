@@ -32,9 +32,11 @@ type Record struct {
 	Quality int `json:"quality"`
 	// CollectedAt 采集时间（毫秒精度本地时间，如 "2026-10-19 17:05:30.123"）。
 	//
-	// 本地点位采集留空：推送引擎按批次落地时间统一补齐。
-	// 外部 MQTT 订阅可在映射里配置 collectedAt，携带报文自带的时间；
-	// 时序通道逐条优先用它，留空/无法解析时才回落到批次时间。
+	// 本地轮询驱动通常留空：推送引擎按批次落地时间统一补齐；订阅类驱动
+	// （如 ROS 2 header.stamp）通过 ReadResult.TimestampMS 上报源端时间，
+	// 采集器转换后填入这里。外部 MQTT 订阅也可在映射里配置 collectedAt，
+	// 携带报文自带的时间。时序通道逐条优先用它，留空/无法解析时才回落到
+	// 批次时间。
 	CollectedAt string `json:"collectedAt,omitempty"`
 	// ThingModelCode 点位绑定的属性所属物模型编码（thing_model.code），未绑定为空。
 	// 带 json tag 以保证断网缓存（spool）序列化回放后不丢失。

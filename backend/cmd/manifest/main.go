@@ -10,7 +10,8 @@
 // 用法（由 release.sh / release.bat 调用，不面向最终用户）：
 //
 //	manifest -out release/MANIFEST.json -gateway v0.2.0 \
-//	    -drivers-file drivers.version -os windows -arch amd64 -plugins release/plugins
+//	    -drivers-file drivers.version -compat compatibility.json \
+//	    -os windows -arch amd64 -plugins release/plugins
 package main
 
 import (
@@ -30,6 +31,8 @@ import (
 
 	"github.com/Ellisata/iot-gateway-sdk/driversdk"
 	"github.com/Ellisata/iot-gateway-sdk/pluginwire"
+
+	"iot-gateway/internal/compat"
 )
 
 // Manifest 发行包根目录 MANIFEST.json 的结构。
@@ -65,6 +68,7 @@ func main() {
 	goos := flag.String("os", runtime.GOOS, "目标平台 GOOS")
 	goarch := flag.String("arch", runtime.GOARCH, "目标平台 GOARCH")
 	pluginsDir := flag.String("plugins", "", "插件目录（包内的 plugins/）")
+	compatFile := flag.String("compat", "", "compatibility.json 路径；提供时校验本次构建输入与最新一行一致")
 	flag.Parse()
 
 	if *out == "" {
@@ -87,12 +91,18 @@ func main() {
 		BuildTime:  time.Now().UTC().Format(time.RFC3339),
 		SDK:        sdkVersion(),
 		APIVersion: driversdk.APIVersion,
-		FrameMagic: frameMagicString(pluginwire.FrameMagic),
+		FrameMagic: compat.FrameMagicString(pluginwire.FrameMagic),
 		Drivers:    drivers,
 		Plugins:    plugins,
 	}
 	if m.Gateway == "" {
 		m.Gateway = "dev"
+	}
+
+	if *compatFile != "" {
+		if err := checkCompat(*compatFile, m); err != nil {
+			fatalf("%v", err)
+		}
 	}
 
 	data, err := json.MarshalIndent(m, "", "  ")
@@ -111,6 +121,47 @@ func main() {
 	}
 	fmt.Printf("  [OK] MANIFEST.json: gateway=%s apiVersion=%d drivers=%s plugins=%d\n",
 		m.Gateway, m.APIVersion, m.Drivers, len(m.Plugins))
+}
+
+// checkCompat 校验本次发行构建的输入与 compatibility.json 最新一行完全一致。
+//
+// 这是发行期的硬门禁：网关版本、drivers.version、构建所用 SDK、APIVersion 与
+// frameMagic 任何一项对不上都中止打包。它把「忘了追加矩阵行」「本地 go.work 把
+// SDK 换成了工作区源码」这类问题挡在发行包之外 —— 后者会让 MANIFEST 写着一个
+// 已发布版本，实际链接的却是未发布代码。
+func checkCompat(path string, m Manifest) error {
+	c, err := compat.Load(path)
+	if err != nil {
+		return err
+	}
+	if err := compat.Validate(c); err != nil {
+		return fmt.Errorf("%s 校验失败: %w", path, err)
+	}
+
+	want := c.Latest()
+	var diffs []string
+	add := func(field, got, expected string) {
+		if got != expected {
+			diffs = append(diffs, fmt.Sprintf("%s: 构建=%s, 矩阵=%s", field, got, expected))
+		}
+	}
+	add("gateway", m.Gateway, want.Gateway)
+	add("drivers", m.Drivers, want.Drivers)
+	add("sdk", m.SDK, want.SDK)
+	if m.APIVersion != want.APIVersion {
+		diffs = append(diffs, fmt.Sprintf("apiVersion: 构建=%d, 矩阵=%d", m.APIVersion, want.APIVersion))
+	}
+	add("frameMagic", m.FrameMagic, c.FrameMagic)
+
+	if len(diffs) > 0 {
+		hint := ""
+		if m.SDK == "(devel)" || m.SDK == "unknown" {
+			hint = "\n提示：构建时请加 GOWORK=off，否则工作区会用本地 SDK 源码替代已发布版本。"
+		}
+		return fmt.Errorf("本次构建与 %s 最新一行不一致：\n  %s\n发行前先在 compatibility.json 追加该版本一行，并重新生成文档：\n  (cd backend && go run ./cmd/compatdoc -root .. -write)%s",
+			path, strings.Join(diffs, "\n  "), hint)
+	}
+	return nil
 }
 
 // readVersionFile 读取并 trim 版本真源；路径为空时返回空串（不是错误）。
@@ -198,18 +249,6 @@ func sdkVersion() string {
 		return dep.Version
 	}
 	return "unknown"
-}
-
-// frameMagicString 把 uint32 魔数渲染成可读的 ASCII（IGP2）。
-// 出现不可打印字节时退回 0x 十六进制，免得 JSON 里出现乱码。
-func frameMagicString(v uint32) string {
-	b := []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
-	for _, c := range b {
-		if c < 0x20 || c > 0x7e {
-			return fmt.Sprintf("0x%08X", v)
-		}
-	}
-	return string(b)
 }
 
 func fatalf(format string, args ...any) {

@@ -228,6 +228,57 @@ func (d *fixtureDriver) Write(reqs []driver.WriteRequest) ([]driver.WriteResult,
 	return out, nil
 }
 
+// Stream 让夹具驱动**始终**实现 driver.Streamer。
+//
+// Meta 是否声明 Streaming 由 envFixtureVariant 控制，与 Write/Writable 同一
+// 模式：基线仍是纯轮询协议，streaming 变体才会被注册成 remoteStreamerDriver。
+func (d *fixtureDriver) Stream(ctx context.Context, addrs []driver.DeviceAddress) (<-chan driver.StreamEvent, error) {
+	out := make(chan driver.StreamEvent, 8)
+	initial := make([]driver.ReadResult, len(addrs))
+	for i, a := range addrs {
+		initial[i] = driver.ReadResult{
+			DeviceAddressID: a.ID,
+			Value:           fmt.Sprintf("fixture-stream-initial-%s", a.Name),
+			DataType:        a.DataType,
+			Kind:            driver.KindInt,
+			Quality:         driver.QualityGood,
+			TimestampMS:     time.Now().UnixMilli(),
+		}
+	}
+	out <- driver.StreamEvent{Results: initial}
+
+	go func() {
+		defer close(out)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		n := 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if len(addrs) == 0 {
+					continue
+				}
+				n++
+				ev := driver.StreamEvent{Results: []driver.ReadResult{{
+					DeviceAddressID: addrs[0].ID,
+					Value:           fmt.Sprintf("fixture-stream-%d", n),
+					DataType:        addrs[0].DataType,
+					Kind:            driver.KindInt,
+					Quality:         driver.QualityGood,
+					TimestampMS:     time.Now().UnixMilli(),
+				}}}
+				select {
+				case out <- ev:
+				default: // 有界队列：慢消费者丢事件，绝不阻塞收包/定时协程
+				}
+			}
+		}
+	}()
+	return out, nil
+}
+
 func (d *fixtureDriver) IsConnected() bool { return d.connected }
 func (d *fixtureDriver) Close() error      { d.connected = false; return nil }
 
@@ -265,6 +316,8 @@ func fixtureMeta() driversdk.Meta {
 		meta.Protocols[0].SerialExclusive = true
 	case "writable":
 		meta.Protocols[0].Writable = true
+	case "streaming":
+		meta.Protocols[0].Streaming = true
 	case "discovery":
 		meta.Protocols[0].Discovery = &driver.DiscoverySpec{
 			Title:       "夹具扫描",

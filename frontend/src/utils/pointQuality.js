@@ -8,13 +8,14 @@
  * 实时值列都要把坏点位的成因翻成人话，放在这里避免两处各写一份映射后悄悄漂移。
  */
 
-// 坏子码 → i18n key。取值只有后端 driver.QualityBadXxx 这三个（低 6 位的子码），
+// 坏子码 → i18n key。取值只有后端 driver.QualityBadXxx 这四个（低 6 位的子码），
 // 故用显式映射而不是拼 key —— 拼错了 vue-i18n 会把 key 原样显示出来，
 // 而"realtime.qualityBad.undefined"这种东西出现在运维页面上比不显示更糟。
 const QUALITY_BAD_KEYS = {
   1: 'realtime.qualityBadAddress',
   2: 'realtime.qualityBadComms',
   3: 'realtime.qualityBadParse',
+  4: 'realtime.qualityBadStale',
 }
 
 // qualityBadText 返回坏点位的文案；未归因（0）时退回原始质量码 ——
