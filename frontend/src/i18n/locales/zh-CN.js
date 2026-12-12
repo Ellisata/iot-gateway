@@ -703,11 +703,11 @@ export default {
     rwPermission: '读写权限',
     property: '物模型属性',
     propertyPlaceholder: '不绑定属性（可选）',
-    propertyHint: '属性可来自任意物模型；只列出与当前数据类型、读写模式兼容的属性。',
+    propertyHint: '属性可来自任意物模型；按点位读写模式过滤，数据类型仅作说明。',
     propertyWriteonlyHint: '该属性为只写：点位不会进入采集，实时值与历史数据会一直为空。',
-    // 数据类型类别（Kind）映射：属性过滤与报警比较符都按类别判定，给用户一个可查的对照表
+    // 数据类型类别（Kind）映射：报警比较符按类别判定，给用户一个可查的对照表
     kindMapTitle: '数据类型映射',
-    kindMapHint: '物模型属性与报警比较符都按类别匹配；时间类型不支持条件报警。',
+    kindMapHint: '报警比较符按类别匹配；时间类型不支持条件报警。',
     kindInt: '整数',
     kindUint: '无符号整数',
     kindFloat: '浮点数',

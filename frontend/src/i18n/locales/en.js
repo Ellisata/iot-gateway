@@ -703,11 +703,11 @@ export default {
     rwPermission: 'Read/Write',
     property: 'Thing Model Property',
     propertyPlaceholder: 'No property (optional)',
-    propertyHint: 'Properties can come from any thing model; only those compatible with the selected data type and access mode are listed.',
+    propertyHint: 'Properties can come from any thing model; filtered by access mode only — data type is descriptive.',
     propertyWriteonlyHint: 'This property is write-only: the point is not polled, so live and historical values stay empty.',
-    // Data-type kind mapping: property filtering and alarm operators are matched by kind
+    // Data-type kind mapping: alarm operators are matched by kind
     kindMapTitle: 'Data type mapping',
-    kindMapHint: 'Thing model properties and alarm operators are matched by kind; time types do not support conditional alarms.',
+    kindMapHint: 'Alarm operators are matched by kind; time types do not support conditional alarms.',
     kindInt: 'Integer',
     kindUint: 'Unsigned integer',
     kindFloat: 'Floating point',

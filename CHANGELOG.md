@@ -6,6 +6,16 @@ All notable changes to the iot-gateway gateway are documented here, following
 [Semantic Versioning](https://semver.org/). Chinese entries come first under
 each release, followed by English entries.
 
+## [未发布]
+
+### 修复
+
+- **设备点位：选定数据类型后物模型属性无法选择**：属性的 `kind` 已改为仅作说明、不参与绑定校验，物模型属性表单也不再采集它（新属性为空串）；前端仍按 `kind` 过滤属性下拉，导致选定数据类型后属性全部被滤掉。现在下拉只按读写权限过滤，切换数据类型也不再清空已选属性。
+
+### Fixed
+
+- **Device point: thing-model property unselectable after choosing a data type**: property `kind` is descriptive only and no longer part of binding validation, and the property form no longer collects it (new properties have an empty kind); the frontend still filtered the property dropdown by `kind`, so every property disappeared once a data type was selected. The dropdown now filters by access mode only, and changing the data type no longer clears the selected property.
+
 ## [0.9.0] - 2026-12-11
 
 ### 新增

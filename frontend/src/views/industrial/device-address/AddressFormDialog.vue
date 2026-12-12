@@ -864,9 +864,11 @@ function parseTransformRows(raw) {
   }
 }
 
-// ---------- 属性下拉：按当前数据类型与读写模式过滤 ----------
-// 与后端 validatePropertyBinding 同一规则；前端过滤是为了让不兼容的选项根本选不到。
-// 当前已选中的属性始终保留在列表里，否则类型/权限刚变化时下拉会突然“失值”。
+// ---------- 属性下拉：只按读写模式过滤 ----------
+// 与后端 validatePropertyBinding 同一规则：只校验属性存在与读写权限覆盖。属性的
+// kind 仅是语义说明，不参与绑定校验；物模型属性表单也不再采集 kind（新建属性的
+// kind 为空）。若按 kind 过滤，「选完数据类型」会把这类属性整个藏起来。
+// 当前已选中的属性始终保留在列表里，否则权限刚变化时下拉会突然“失值”。
 function accessCovers(addressRW, propertyAccess) {
   switch (addressRW) {
     case 'RW':
@@ -880,16 +882,14 @@ function accessCovers(addressRW, propertyAccess) {
   }
 }
 
-const compatiblePropertyOptions = computed(() => {
-  const kind = currentKind.value
-  return propertyOptionsAll.value.filter((p) => {
+const compatiblePropertyOptions = computed(() =>
+  propertyOptionsAll.value.filter((p) => {
     if (p.id === formData.propertyId) return true
-    if (kind && p.kind !== kind) return false
     // 新建时读写权限还没选，此时不按权限过滤，否则下拉一开始是空的。
     if (formData.rwPermission && !accessCovers(formData.rwPermission, p.accessMode)) return false
     return true
-  })
-})
+  }),
+)
 
 // 选中的属性为只写（access_mode 不含 R）时，即使点位 RW 也不会进入采集。
 // 与后端 collection/ControlService 的判定同一口径，提前把后果说清楚。
@@ -899,17 +899,19 @@ const selectedPropertyReadSuppressed = computed(() => {
   return mode !== '' && !mode.includes('R')
 })
 
-// 类型/读写权限变化后，已选属性若不再兼容就清空，避免提交时才被后端拒绝。
-watch([() => formData.dataType, () => formData.rwPermission], () => {
-  if (!props.modelValue || !formData.propertyId) return
-  const p = propertyOptionsAll.value.find((x) => x.id === formData.propertyId)
-  if (!p) return
-  const kind = kindByType.value[formData.dataType] || ''
-  const accessMismatch = formData.rwPermission && !accessCovers(formData.rwPermission, p.accessMode)
-  if ((kind && p.kind !== kind) || accessMismatch) {
-    formData.propertyId = ''
-  }
-})
+// 读写权限变化后，已选属性若不再被覆盖就清空，避免提交时才被后端拒绝。
+// 数据类型不参与这项判定：属性的 kind 只是说明（可为空），换类型不该清掉已选属性。
+watch(
+  () => formData.rwPermission,
+  () => {
+    if (!props.modelValue || !formData.propertyId) return
+    const p = propertyOptionsAll.value.find((x) => x.id === formData.propertyId)
+    if (!p) return
+    if (formData.rwPermission && !accessCovers(formData.rwPermission, p.accessMode)) {
+      formData.propertyId = ''
+    }
+  },
+)
 
 // ---------- 报警条件（按数据类型的类别切换控件） ----------
 
