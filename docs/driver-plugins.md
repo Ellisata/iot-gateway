@@ -782,6 +782,49 @@ ABB RWS、DL/T 645 目前只读。各插件对 STRING 等动态长度类型的�
 网关侧还有独立的三层开关：`control.enabled`（出厂 false）、协议 `Writable`、
 点位 `rw_permission` 含 `W`。任何一层不满足都不会下发。审计写入 `control_log` 表。
 
+### 2.9 声明长任务/动作能力（Actions）
+
+长任务与点位写是**两件事**：写点位回答"把值写下去"（写入成功即结束），动作回答
+"提交一个作业"（接受只是开始，完成要看后续状态）。需要后者的协议额外实现
+`driver.Actioner`，并在 `Meta.Protocols[].Actions` 里声明；两者缺一，`Serve`
+启动即失败。
+
+```go
+// 驱动必须实现：
+func (d *myDriver) SendAction(req driver.ActionRequest) (driver.ActionHandle, error)
+func (d *myDriver) CancelAction(ref driver.ActionRef) error
+func (d *myDriver) ActionStatus(refs []driver.ActionRef) ([]driver.ActionStatus, error)
+
+// 插件 meta 里声明：
+driversdk.Protocol{
+    Name:    "Acme.Robot",
+    Actions: true,
+}
+```
+
+契约要点：
+
+- `ActionRequest.Name` 是**驱动配置里的动作名**（ROS 2 是 Action Server 名，如
+  `/pick_place`），网关不解释协议的内部寻址；`GoalJSON` 是 goal 消息 JSON，空串
+  表示使用驱动自己的目标模板。goal 的字段形状由具体动作决定，网关只透传。
+- `SendAction` **只等待接受/拒绝**，不得阻塞到执行完成。设备明确拒绝时填
+  `ActionHandle.Accepted=false` + `Message`（已知失败）；只有链路/会话级失败才
+  返回 error（提交是否到达设备未知，调用方不得自动重试）。
+- `ActionStatus` 必须返回与 `refs` **等长同序**的结果；不认识的 goal 填
+  `UNKNOWN` 而不是 error。`State` 使用 `driver.ActionStateXxx`：
+  `ACCEPTED/EXECUTING/CANCELING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT`。
+  驱动自己的结果超时填 `TIMEOUT`。
+- `CancelAction` 是**幂等**的：goal 已结束或不存在时返回 nil；取消是请求而不是
+  保证，设备是否真的停下以 `ActionStatus` 的终态为准。
+- 三个方法都带会话，必须复用当前采集连接，并自行串行化对底层连接的访问（插件
+  会话锁已提供一层）。
+- 插件进程重启会丢失内存中的 goal 注册表；此时 `ActionStatus` 对旧 goal 返回
+  `UNKNOWN`，网关任务会以超时或重启对账结束，不会自动重放。
+
+网关侧：任务引擎的**动作模式**（`robot_task.action_name` 非空）直接经控制服务
+调用这三个方法，按 `goalId` 每 2 秒查询一次状态；点位模式与动作模式共用同一状态机。
+`Actions` 是可选能力标记，不递增 `APIVersion`。
+
 ## 3. 必须遵守的约定
 
 ### 3.1 `Scope` 沿用原值，但不得与另一个插件撞名

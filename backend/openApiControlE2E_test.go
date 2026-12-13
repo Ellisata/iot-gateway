@@ -47,9 +47,20 @@ func (f *openAPIFakeRunner) ReadPoints(context.Context, string, []po.DeviceAddre
 	return nil, nil
 }
 
+func (f *openAPIFakeRunner) SendAction(context.Context, string, driver.ActionRequest) (driver.ActionHandle, error) {
+	return driver.ActionHandle{}, nil
+}
+
+func (f *openAPIFakeRunner) CancelAction(context.Context, string, driver.ActionRef) error { return nil }
+
+func (f *openAPIFakeRunner) ActionStatus(context.Context, string, []driver.ActionRef) ([]driver.ActionStatus, error) {
+	return nil, nil
+}
+
 type openAPIWritable struct{}
 
 func (openAPIWritable) ProtocolWritable(string) bool { return true }
+func (openAPIWritable) ProtocolActions(string) bool  { return true }
 
 // TestOpenApiControlWriteEndToEnd 验证 /openApi/control/write 从 X-Api-Key 鉴权
 // 到控制服务、审计落库的完整链路。

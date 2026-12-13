@@ -40,11 +40,16 @@ const controlVerifyDelay = 50 * time.Millisecond
 type ControlRunner interface {
 	Write(ctx context.Context, deviceID string, reqs []driver.WriteRequest) ([]driver.WriteResult, error)
 	ReadPoints(ctx context.Context, deviceID string, addrs []po.DeviceAddress) ([]driver.ReadResult, error)
+	SendAction(ctx context.Context, deviceID string, req driver.ActionRequest) (driver.ActionHandle, error)
+	CancelAction(ctx context.Context, deviceID string, ref driver.ActionRef) error
+	ActionStatus(ctx context.Context, deviceID string, refs []driver.ActionRef) ([]driver.ActionStatus, error)
 }
 
 // WritableSource 协议可写能力的来源（生产实现是 *pluginhost.Manager）。
 type WritableSource interface {
 	ProtocolWritable(protocol string) bool
+	// ProtocolActions 报告协议是否声明了长任务/动作能力。
+	ProtocolActions(protocol string) bool
 }
 
 // ControlService 控制下发服务。
@@ -387,6 +392,161 @@ func (s *ControlService) Write(ctx context.Context, req *dto.ControlDTO, source,
 	return out, nil
 }
 
+// SendAction 通过设备的采集会话提交一个长任务/动作。
+//
+// 与 Write 共用同一套网关侧闸门（总开关、设备归属与启用状态、协议能力），
+// 但**不经过点位**：ActionRequest 直接透传给驱动，goal 的字段形状由驱动与
+// 设备约定。显式拒绝（Accepted=false）不是 error —— 结果已知，调用方据此
+// 把任务判失败；error 只表示链路失败、提交是否到达设备未知。
+func (s *ControlService) SendAction(ctx context.Context, deviceID string, req driver.ActionRequest, source, operator string) (driver.ActionHandle, error) {
+	handle := driver.ActionHandle{Name: req.Name}
+	if !s.controlEnabled() {
+		return handle, controlErr(enums.ControlDisabledEnum)
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		return handle, controlErrMsg(enums.ControlParamInvalidEnum, "动作名不能为空")
+	}
+	if source == "" {
+		source = "web"
+	}
+
+	dev, err := s.loadDevice(ctx, deviceID)
+	if err != nil {
+		return handle, err
+	}
+	if dev.Status != 1 {
+		return handle, controlErrMsg(enums.ControlDeviceOfflineEnum, "设备已停用")
+	}
+	protocolName := s.protocolName(ctx, dev.ProtocolID)
+	if protocolName == "" {
+		return handle, controlErrMsg(enums.ControlActionUnsupportedEnum, "设备引用的协议不存在")
+	}
+	if s.plugins == nil || !s.plugins.ProtocolActions(protocolName) {
+		return handle, controlErr(enums.ControlActionUnsupportedEnum)
+	}
+
+	handle, callErr := s.engine.SendAction(ctx, dev.ID, req)
+	s.persistActionAudit(source, operator, dev, protocolName, req, handle, callErr)
+	if callErr != nil {
+		return handle, mapCollectorErr(callErr)
+	}
+	return handle, nil
+}
+
+// CancelAction 取消一个已提交的 goal。幂等：goal 已结束时驱动返回成功。
+func (s *ControlService) CancelAction(ctx context.Context, deviceID string, ref driver.ActionRef, source, operator string) error {
+	if !s.controlEnabled() {
+		return controlErr(enums.ControlDisabledEnum)
+	}
+	if strings.TrimSpace(ref.Name) == "" {
+		return controlErrMsg(enums.ControlParamInvalidEnum, "动作名不能为空")
+	}
+	if source == "" {
+		source = "web"
+	}
+
+	dev, err := s.loadDevice(ctx, deviceID)
+	if err != nil {
+		return err
+	}
+	protocolName := s.protocolName(ctx, dev.ProtocolID)
+	if protocolName == "" {
+		return controlErrMsg(enums.ControlActionUnsupportedEnum, "设备引用的协议不存在")
+	}
+	if s.plugins == nil || !s.plugins.ProtocolActions(protocolName) {
+		return controlErr(enums.ControlActionUnsupportedEnum)
+	}
+
+	callErr := s.engine.CancelAction(ctx, dev.ID, ref)
+	s.persistActionCancelAudit(source, operator, dev, protocolName, ref, callErr)
+	if callErr != nil {
+		return mapCollectorErr(callErr)
+	}
+	return nil
+}
+
+// ActionStatus 查询设备上一批 goal 的当前状态。只读，不检查控制总开关：
+// 任务开始后关闭控制，仍应能查询已有任务的进度并让它正常结束。
+func (s *ControlService) ActionStatus(ctx context.Context, deviceID string, refs []driver.ActionRef) ([]driver.ActionStatus, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	statuses, err := s.engine.ActionStatus(ctx, deviceID, refs)
+	if err != nil {
+		return nil, mapCollectorErr(err)
+	}
+	return statuses, nil
+}
+
+// persistActionAudit 落动作提交审计。
+//
+// 复用 control_log：动作没有点位，地址列填动作名，RequestValue 存 goal JSON，
+// ResultValue 存 GoalID。与其他写审计一样失败只记 WARN，不改变已经发生的动作。
+func (s *ControlService) persistActionAudit(source, operator string, dev *po.Device, protocolName string,
+	req driver.ActionRequest, handle driver.ActionHandle, callErr error) {
+	code := driver.WriteCodeOK
+	msg := handle.Message
+	switch {
+	case callErr != nil:
+		code = driver.WriteCodeTransport
+		msg = callErr.Error()
+	case !handle.Accepted:
+		code = driver.WriteCodeRejected
+	}
+	s.persistActionLog(po.ControlLog{
+		RequestID:    req.RequestID,
+		Source:       source,
+		Operator:     operator,
+		CreatedAt:    time.Now().Format("2006-01-02 15:04:05"),
+		DeviceID:     dev.ID,
+		DeviceName:   dev.Name,
+		ProtocolName: protocolName,
+		AddressName:  req.Name,
+		AddressLabel: "action",
+		DataType:     "json",
+		RwPermission: "W",
+		RequestValue: req.GoalJSON,
+		ResultValue:  handle.GoalID,
+		Code:         code,
+		Message:      msg,
+	})
+}
+
+// persistActionCancelAudit 落动作取消审计。
+func (s *ControlService) persistActionCancelAudit(source, operator string, dev *po.Device, protocolName string,
+	ref driver.ActionRef, callErr error) {
+	code := driver.WriteCodeOK
+	msg := ""
+	if callErr != nil {
+		code = driver.WriteCodeTransport
+		msg = callErr.Error()
+	}
+	s.persistActionLog(po.ControlLog{
+		RequestID:    "actionCancel:" + ref.GoalID,
+		Source:       source,
+		Operator:     operator,
+		CreatedAt:    time.Now().Format("2006-01-02 15:04:05"),
+		DeviceID:     dev.ID,
+		DeviceName:   dev.Name,
+		ProtocolName: protocolName,
+		AddressName:  ref.Name,
+		AddressLabel: "action",
+		DataType:     "json",
+		RwPermission: "W",
+		RequestValue: ref.GoalID,
+		Code:         code,
+		Message:      msg,
+	})
+}
+
+func (s *ControlService) persistActionLog(log po.ControlLog) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.db.WithContext(ctx).Create(&log).Error; err != nil {
+		logger.Warn("control: persist action audit for %q failed: %v", log.AddressName, err)
+	}
+}
+
 // verify 用同一活会话回读写入点，把结果填进 VO。
 func (s *ControlService) verify(ctx context.Context, deviceID string, results []vo.ControlItemResultVO, addrs []po.DeviceAddress) {
 	addrByID := make(map[string]po.DeviceAddress, len(addrs))
@@ -706,6 +866,8 @@ func mapCollectorErr(err error) error {
 		return controlErrMsg(enums.ControlWriteFailedEnum, "设备正忙（采集占用中），等待超时")
 	case errors.Is(err, collector.ErrWriteUnsupported):
 		return controlErr(enums.ControlProtocolNotWritableEnum)
+	case errors.Is(err, collector.ErrActionUnsupported):
+		return controlErr(enums.ControlActionUnsupportedEnum)
 	case errors.Is(err, collector.ErrDeviceNotActive):
 		return controlErrMsg(enums.ControlDeviceOfflineEnum, "设备不在当前采集任务中")
 	default:

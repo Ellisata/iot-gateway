@@ -82,6 +82,8 @@
     "err.control_write_failed": "Control write failed (link error; the write state is unknown)",
     "err.control_rate_limited": "Control writes are too frequent; please retry later",
     "err.control_property_not_writable": "The thing-model property bound to this point is read-only",
+    "err.control_action_unsupported": "The protocol does not support robot actions",
+    "err.robot_task_action_unsupported": "The target device protocol does not support robot actions",
     "collection.start.failed": "Failed to start collection",
     "collection.stop.failed": "Failed to stop collection",
     "err.create_failed": "Create failed",

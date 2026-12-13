@@ -1933,8 +1933,13 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 
 ### 4.24 机器人任务编排
 
-把"给机器人下发命令并跟踪完成"封装为一个任务资源。网关只做上层编排：任务创建后
-通过控制服务向目标设备的下发点位写值，再**从状态点位读出执行状态**，不计算轨迹。
+把"给机器人下发命令并跟踪完成"封装为一个任务资源。网关只做上层编排，不计算轨迹。
+两种执行模式二选一：
+
+- **动作模式**（推荐）：`actionName` 非空。任务直接提交驱动声明的长任务接口
+  （SDK `driver.Actioner`），由网关按 `goalId` 轮询状态。协议必须在插件里声明
+  `Actions`（ROS 2 驱动即如此）。
+- **点位模式**：`actionName` 为空。任务向下发点位写值，再**从状态点位读出执行状态**。
 
 | 方法 | 路径 | 说明 |
 | ---- | ---- | ---- |
@@ -1944,7 +1949,23 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 | GET | `/openApi/robotTask/events?taskId=` | 状态迁移事件（可选 `limit`，默认 100，最大 500） |
 | POST | `/openApi/robotTask/cancel` | 取消任务（`{"id":"..."}`） |
 
-创建请求：
+动作模式创建请求（ROS 2 例）：
+
+```json
+{
+  "taskType": "pick_place",
+  "targetDeviceCode": "ROBOT_1",
+  "sourceDeviceId": "CNC_001",
+  "actionName": "/pick_place",
+  "goal": {"target": {"x": 1.2, "y": 0.3, "z": 0.8}},
+  "timeoutMs": 60000
+}
+```
+
+`goal` 留空（或 `{}`）时使用驱动配置的目标模板。驱动接受了 goal 但拒绝执行时，
+任务以 `FAILED` 结束，`message` 给出设备侧原因。
+
+点位模式创建请求：
 
 ```json
 {
@@ -1963,25 +1984,31 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 | `taskType` | 业务任务类型（≤64），仅用于筛选与展示 |
 | `targetDeviceId` / `targetDeviceCode` | 二选一，目标机器人设备 |
 | `sourceDeviceId` | 可选，触发任务的来源设备（如 CNC） |
-| `statusAddressId` | **必填**，目标设备上可读的状态点位。ROS 2 行动作为 `action:/名称#_state` |
-| `items` | 1–50 个下发点位，必须是目标设备上 `rw_permission` 含 `W` 的点位 |
-| `cancelAddressId` | 可选，取消点位；为空时执行中的任务不允许取消 |
+| `actionName` | 动作模式必填。驱动配置里的动作名；必须是该动作名**完全一致**的字符串 |
+| `goal` | 动作模式可选。goal 消息 JSON 对象；留空用驱动模板 |
+| `statusAddressId` | 点位模式**必填**，目标设备上可读的状态点位。ROS 2 行为 `action:/名称#_state`；动作模式可选（仅用于展示/双保险） |
+| `items` | 点位模式 1–50 个下发点位，必须 `rw_permission` 含 `W`；动作模式必须为空 |
+| `cancelAddressId` | 点位模式可选，取消点位；为空时执行中的任务不允许取消。动作模式不需要（取消走 `driver.Actioner`） |
 | `timeoutMs` | 从下发成功起算的时限，0 表示默认 60000（允许 1000–86400000） |
 
-任务状态：`PENDING`（排队）→ `RUNNING`（已下发，等待状态点给出终态）→
-`SUCCEEDED` / `FAILED` / `TIMEOUT` / `CANCELLED`。状态点取值映射：
-`SUCCEEDED`→成功；`ABORTED`/`CANCELED`→失败；`TIMEOUT`→超时；
-`ACCEPTED`/`EXECUTING`/`CANCELING`→继续等待。
+任务状态：`PENDING`（排队）→ `RUNNING`（已下发，等待终态）→
+`SUCCEEDED` / `FAILED` / `TIMEOUT` / `CANCELLED`。
+
+终态映射（两种模式一致）：`SUCCEEDED`→成功；`ABORTED`/`CANCELED`→失败；
+`TIMEOUT`→超时；`ACCEPTED`/`EXECUTING`/`CANCELING`→继续等待。
 
 注意：
 
-- **创建成功不等于机器人执行完成**，只看 `status` 字段；与 `/control/write` 一样受
-  `control.enabled`、协议 `Writable` 与点位 `W` 权限约束；
+- **创建成功不等于机器人执行完成**，只看 `status` 字段；动作模式与点位模式一样受
+  `control.enabled` 约束，动作模式还要求协议声明 `Actions`；
 - 同一目标设备最多一条 `PENDING`/`RUNNING` 任务，重复创建返回 `43003`；
 - 下发依赖采集引擎的活会话，设备离线时任务会以 `FAILED` 结束（错误信息来自控制服务）；
-- 状态点记录必须带源端时间（驱动填 `ReadResult.TimestampMS`，如 ROS 2 的 Action
-  状态点），网关据此丢弃"下发之前采集到的旧状态"，不会把上一个任务的结果当成
-  本次结果；没有源端时间的状态点无法做这层保护。
+- **动作模式**下，`goalId` 由驱动返回并写入任务详情；网关每 2 秒查询一次状态，
+  反馈与结果分别写入 `lastFeedbackJson` / `resultJson`。网关重启会把遗留
+  `RUNNING` 任务判 `FAILED`（goal 句柄随旧链路丢失），不会自动重放；
+- **点位模式**下，状态点记录必须带源端时间（驱动填 `ReadResult.TimestampMS`，如
+  ROS 2 的 Action 状态点），网关据此丢弃"下发之前采集到的旧状态"，不会把上一个
+  任务的结果当成本次结果；没有源端时间的状态点无法做这层保护。
 
 ## 5. 错误码总表
 
@@ -2009,6 +2036,7 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 | `40037` | 200 | 控制下发失败（链路错误，状态未知） | 先回读/现场确认，再决定是否换 `requestId` 重试 |
 | `40038` | 200 | 控制下发过于频繁 | 按设备级/点位级限流退避后重试 |
 | `40039` | 200 | 该点位绑定的物模型属性为只读 | 点位绑定的属性 `access_mode` 需为 `W` 或 `RW`；改属性模式或解绑后重试 |
+| `40040` | 200 | 该协议不支持机器人动作 | 协议插件未声明 `Actions`；改用点位模式或更换插件 |
 | `43001` | 200 | 机器人任务不存在 | 核对任务 ID |
 | `43002` | 200 | 任务目标设备不存在或未启用 | 核对 `targetDeviceId` / `targetDeviceCode` 与设备状态 |
 | `43003` | 200 | 目标设备已有未完成的任务 | 等当前任务结束或先取消 |
@@ -2016,6 +2044,7 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 | `43005` | 200 | 机器人任务参数不合法 | 按 msg 修正类型、超时或点位引用 |
 | `43006` | 200 | 该任务未配置取消点位 | 执行中的任务无法取消；等其结束或在设备侧处理 |
 | `43007` | 200 | 任务不存在或已结束 | 只有 `PENDING`/`RUNNING` 任务可以取消 |
+| `43008` | 200 | 目标设备协议不支持机器人动作 | 协议插件未声明 `Actions`；改用点位模式或更换插件 |
 | `10001` | 200 | 物模型/属性条目参数校验失败（逐条） | 按 `models[].errorMessage` 修正名称、枚举值、长度或数量上限 |
 | `41001` | 200 | 物模型名称已存在，或批次内 `code` 重复（逐条） | 模型名称全局唯一；换一个名称，或修正批次内重复的 `code` |
 | `41003` | 200 | 批次内属性标识符重复（逐条） | 同一批次内同一模型的 `identifier` 只能出现一次 |

@@ -118,7 +118,7 @@ func InitializeApp() (*AppDependencies, func()) {
 	backupManager := backup.NewManager(config)
 	backupService := service.NewBackupService(backupManager)
 	backupController := controller.NewBackupController(backupService)
-	robotTaskService := service.NewRobotTaskService(db, taskengineEngine)
+	robotTaskService := service.NewRobotTaskService(db, taskengineEngine, pluginhostManager)
 	robotTaskController := controller.NewRobotTaskController(robotTaskService)
 	v := ProvideRouteOptions(manager, userController, deviceController, deviceAddressController, collectorGroupController, triggerRuleController, thingModelController, collectionController, realtimeController, protocolController, pushChannelController, pushChannelFormController, mqttSubscriptionController, pushController, alarmController, alarmWebhookController, alarmWebhookFormController, logFileController, openApiSecretController, openApiSecretService, openApiController, gatewayController, pluginController, deviceScanController, systemConfigController, dashboardController, controlController, backupController, robotTaskController)
 	ginEngine := router.SetupRouter(v)

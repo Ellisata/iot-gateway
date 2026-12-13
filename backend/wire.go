@@ -118,6 +118,8 @@ func InitializeApp() (*AppDependencies, func()) {
 		// service.RobotTaskEngine（创建/取消）。下发器在 main 里延迟绑定。
 		taskengine.NewEngine,
 		wire.Bind(new(service.RobotTaskEngine), new(*taskengine.Engine)),
+		// 动作任务在创建时检查协议的 Actions 声明；执行能力仍以驱动实例为准。
+		wire.Bind(new(service.ActionCapability), new(*pluginhost.Manager)),
 		// 外部 MQTT 订阅管理器：订阅数据经映射转换后只投递到时序数据库通道。
 		// Sink 绑定到推送引擎的 PushRecordsToTimeSeries（见 push/engine.go）。
 		subscribe.NewManager,

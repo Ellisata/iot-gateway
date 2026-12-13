@@ -20,12 +20,17 @@ type RobotTaskVO struct {
 	TargetDeviceID   string            `json:"targetDeviceId"`
 	TargetDeviceCode string            `json:"targetDeviceCode"`
 	TargetDeviceName string            `json:"targetDeviceName"`
+	ActionName       string            `json:"actionName"`
+	GoalJSON         string            `json:"goalJson"`
+	GoalID           string            `json:"goalId"`
 	StatusAddressID  string            `json:"statusAddressId"`
 	CancelAddressID  string            `json:"cancelAddressId"`
 	Items            []RobotTaskItemVO `json:"items"`
 	TimeoutMS        int               `json:"timeoutMs"`
 	DeadlineAtMS     int64             `json:"deadlineAtMs"`
 	LastState        string            `json:"lastState"`
+	LastFeedbackJSON string            `json:"lastFeedbackJson"`
+	ResultJSON       string            `json:"resultJson"`
 	Message          string            `json:"message"`
 	Source           string            `json:"source"`
 	Operator         string            `json:"operator"`
@@ -56,11 +61,16 @@ func RobotTaskFromPO(t *po.RobotTask, items []po.RobotTaskItem) *RobotTaskVO {
 		TargetDeviceID:   t.TargetDeviceID,
 		TargetDeviceCode: t.TargetDeviceCode,
 		TargetDeviceName: t.TargetDeviceName,
+		ActionName:       t.ActionName,
+		GoalJSON:         t.GoalJSON,
+		GoalID:           t.GoalID,
 		StatusAddressID:  t.StatusAddressID,
 		CancelAddressID:  t.CancelAddressID,
 		TimeoutMS:        t.TimeoutMS,
 		DeadlineAtMS:     t.DeadlineAtMS,
 		LastState:        t.LastState,
+		LastFeedbackJSON: t.LastFeedbackJSON,
+		ResultJSON:       t.ResultJSON,
 		Message:          t.Message,
 		Source:           t.Source,
 		Operator:         t.Operator,

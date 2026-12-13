@@ -33,18 +33,31 @@ type RobotTaskEngine interface {
 	Cancel(ctx context.Context, taskID, operator string) error
 }
 
-// RobotTaskService 机器人任务编排。
+// ActionCapability 协议动作能力的来源（生产实现是 *pluginhost.Manager）。
 //
-// 任务只负责"下发命令点 + 从状态点判定完成"，不计算轨迹，也不直接调用驱动：
-// 下发经 taskengine → control 服务（复用设备锁/审计/限流），状态回灌由
-// taskengine 作为采集记录 sink 完成。
-type RobotTaskService struct {
-	db     *gorm.DB
-	engine RobotTaskEngine
+// 只用于创建任务时尽早拒绝不支持的协议；真正的执行仍以采集引擎里的驱动
+// 实例是否实现 driver.Actioner 为准。
+type ActionCapability interface {
+	ProtocolActions(protocol string) bool
 }
 
-func NewRobotTaskService(db *gorm.DB, engine RobotTaskEngine) *RobotTaskService {
-	return &RobotTaskService{db: db, engine: engine}
+// RobotTaskService 机器人任务编排。
+//
+// 两种执行模式共用一套状态机：
+//   - 点位模式：下发命令点 + 从状态点判定完成，经 taskengine → control 服务
+//     （复用设备锁/审计/限流），状态回灌由 taskengine 作为采集记录 sink 完成；
+//   - 动作模式：actionName 非空，taskengine 直接经 control 服务提交
+//     driver.Actioner，并按 goalId 轮询状态。
+//
+// 服务不计算轨迹，也不直接调用驱动。
+type RobotTaskService struct {
+	db      *gorm.DB
+	engine  RobotTaskEngine
+	actions ActionCapability
+}
+
+func NewRobotTaskService(db *gorm.DB, engine RobotTaskEngine, actions ActionCapability) *RobotTaskService {
+	return &RobotTaskService{db: db, engine: engine, actions: actions}
 }
 
 func robotTaskError(e *enums.BusinessEnum, msg string) error {
@@ -66,30 +79,70 @@ func (s *RobotTaskService) Create(ctx context.Context, req *dto.CreateRobotTaskD
 		return nil, err
 	}
 
-	if err := s.validatePoint(ctx, dev.ID, req.StatusAddressID, true); err != nil {
-		return nil, err
-	}
-	if req.CancelAddressID != "" {
-		if err := s.validatePoint(ctx, dev.ID, req.CancelAddressID, false); err != nil {
-			return nil, err
-		}
-	}
-
+	actionName := strings.TrimSpace(req.ActionName)
+	actionMode := actionName != ""
+	goalJSON := ""
 	items := make([]po.RobotTaskItem, 0, len(req.Items))
-	seen := make(map[string]bool, len(req.Items))
-	for _, it := range req.Items {
-		id := strings.TrimSpace(it.DeviceAddressID)
-		if id == "" {
-			return nil, robotTaskError(enums.RobotTaskInvalidEnum, "下发点位 ID 不能为空")
-		}
-		if seen[id] {
-			return nil, robotTaskError(enums.RobotTaskInvalidEnum, fmt.Sprintf("下发点位 %s 重复", id))
-		}
-		if err := s.validatePoint(ctx, dev.ID, id, false); err != nil {
+
+	if actionMode {
+		if err := validateActionName(actionName); err != nil {
 			return nil, err
 		}
-		seen[id] = true
-		items = append(items, po.RobotTaskItem{DeviceAddressID: id, Value: it.Value})
+		if len(req.Items) > 0 {
+			return nil, robotTaskError(enums.RobotTaskInvalidEnum,
+				"动作模式下不能再指定下发点位（items 必须为空）")
+		}
+		goal, err := normalizeGoalJSON(req.Goal)
+		if err != nil {
+			return nil, err
+		}
+		goalJSON = goal
+		if err := s.ensureActionCapable(ctx, dev); err != nil {
+			return nil, err
+		}
+		// 状态点与取消点在动作模式下都是可选的：有就校验，没有也不影响执行。
+		if req.StatusAddressID != "" {
+			if err := s.validatePoint(ctx, dev.ID, req.StatusAddressID, true); err != nil {
+				return nil, err
+			}
+		}
+		if req.CancelAddressID != "" {
+			if err := s.validatePoint(ctx, dev.ID, req.CancelAddressID, false); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		if strings.TrimSpace(req.StatusAddressID) == "" {
+			return nil, robotTaskError(enums.RobotTaskInvalidEnum,
+				"点位模式必须指定 statusAddressId（动作模式请填写 actionName）")
+		}
+		if len(req.Items) == 0 {
+			return nil, robotTaskError(enums.RobotTaskInvalidEnum, "点位模式至少需要一个下发点位")
+		}
+		if err := s.validatePoint(ctx, dev.ID, req.StatusAddressID, true); err != nil {
+			return nil, err
+		}
+		if req.CancelAddressID != "" {
+			if err := s.validatePoint(ctx, dev.ID, req.CancelAddressID, false); err != nil {
+				return nil, err
+			}
+		}
+
+		seen := make(map[string]bool, len(req.Items))
+		for _, it := range req.Items {
+			id := strings.TrimSpace(it.DeviceAddressID)
+			if id == "" {
+				return nil, robotTaskError(enums.RobotTaskInvalidEnum, "下发点位 ID 不能为空")
+			}
+			if seen[id] {
+				return nil, robotTaskError(enums.RobotTaskInvalidEnum, fmt.Sprintf("下发点位 %s 重复", id))
+			}
+			if err := s.validatePoint(ctx, dev.ID, id, false); err != nil {
+				return nil, err
+			}
+			seen[id] = true
+			items = append(items, po.RobotTaskItem{DeviceAddressID: id, Value: it.Value})
+		}
 	}
 
 	if req.SourceDeviceID != "" {
@@ -133,7 +186,9 @@ func (s *RobotTaskService) Create(ctx context.Context, req *dto.CreateRobotTaskD
 		TargetDeviceID:   dev.ID,
 		TargetDeviceCode: dev.Code,
 		TargetDeviceName: dev.Name,
-		StatusAddressID:  req.StatusAddressID,
+		ActionName:       actionName,
+		GoalJSON:         goalJSON,
+		StatusAddressID:  strings.TrimSpace(req.StatusAddressID),
 		CommandItemsJSON: string(itemsJSON),
 		CancelAddressID:  req.CancelAddressID,
 		TimeoutMS:        timeout,
@@ -282,6 +337,58 @@ func (s *RobotTaskService) validatePoint(ctx context.Context, deviceID, addressI
 	}
 	if !needRead && !strings.Contains(rw, "W") {
 		return robotTaskError(enums.RobotTaskAddressInvalidEnum, fmt.Sprintf("下发点位 %s 没有写权限", addressID))
+	}
+	return nil
+}
+
+// validateActionName 校验动作名的通用形态。
+//
+// 刻意**不**要求以 "/" 开头：动作名是驱动配置里的键，不同协议命名规则不同
+// （ROS 2 是 /pick_place，厂商 SDK 可能是 START_JOB）。驱动不认识时会在下发
+// 阶段明确拒绝，任务记 FAILED 与原因。
+func validateActionName(name string) error {
+	if name == "" {
+		return robotTaskError(enums.RobotTaskInvalidEnum, "动作名不能为空")
+	}
+	if len(name) > 128 {
+		return robotTaskError(enums.RobotTaskInvalidEnum, "动作名不能超过 128 个字符")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return robotTaskError(enums.RobotTaskInvalidEnum, "动作名不能包含控制字符")
+		}
+	}
+	return nil
+}
+
+// normalizeGoalJSON 校验 goal 是 JSON 对象并归一化成紧凑字符串。
+func normalizeGoalJSON(raw json.RawMessage) (string, error) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return "", nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(s), &obj); err != nil || obj == nil {
+		return "", robotTaskError(enums.RobotTaskInvalidEnum, "goal 必须是 JSON 对象")
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return "", robotTaskError(enums.RobotTaskInvalidEnum, "goal 无法序列化")
+	}
+	return string(b), nil
+}
+
+// ensureActionCapable 在创建动作任务时确认设备协议声明了 Actions。
+func (s *RobotTaskService) ensureActionCapable(ctx context.Context, dev *po.Device) error {
+	var proto po.IotProtocol
+	if err := s.db.WithContext(ctx).Select("name").Where("id = ?", dev.ProtocolID).First(&proto).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return robotTaskError(enums.RobotTaskActionUnsupportedEnum, "设备引用的协议不存在")
+		}
+		return err
+	}
+	if s.actions == nil || !s.actions.ProtocolActions(proto.Name) {
+		return robotTaskError(enums.RobotTaskActionUnsupportedEnum, "")
 	}
 	return nil
 }

@@ -15,6 +15,7 @@ func TestMigration039RobotTaskSchema(t *testing.T) {
 		"command_items_json", "cancel_address_id", "timeout_ms", "deadline_at_ms",
 		"last_state", "message", "source", "operator", "started_at_ms",
 		"finished_at_ms", "created_at", "updated_at",
+		"action_name", "goal_json", "goal_id", "last_feedback_json", "result_json",
 	})
 	assertTableExists(t, db, "robot_task_event", []string{
 		"id", "task_id", "from_status", "to_status", "state_value", "message", "created_at",
@@ -26,6 +27,7 @@ func TestMigration039RobotTaskSchema(t *testing.T) {
 		"idx_robot_task_created",
 		"idx_robot_task_active_device",
 		"idx_robot_task_event_task",
+		"idx_robot_task_goal",
 	} {
 		var n int64
 		if err := db.Raw(
@@ -57,13 +59,15 @@ func TestMigration039RobotTaskSchema(t *testing.T) {
 		t.Errorf("终态之后应允许创建新任务: %v", err)
 	}
 
-	var applied int64
-	if err := db.Raw("SELECT COUNT(*) FROM schema_migrations WHERE version = ?",
-		"039_robot_task.sql").Scan(&applied).Error; err != nil {
-		t.Fatalf("query schema_migrations: %v", err)
-	}
-	if applied != 1 {
-		t.Fatalf("039_robot_task.sql 未被记入 schema_migrations，实际 %d 条", applied)
+	for _, version := range []string{"039_robot_task.sql", "040_robot_task_action.sql"} {
+		var applied int64
+		if err := db.Raw("SELECT COUNT(*) FROM schema_migrations WHERE version = ?",
+			version).Scan(&applied).Error; err != nil {
+			t.Fatalf("query schema_migrations: %v", err)
+		}
+		if applied != 1 {
+			t.Fatalf("%s 未被记入 schema_migrations，实际 %d 条", version, applied)
+		}
 	}
 	if err := runMigrations(db); err != nil {
 		t.Fatalf("重复执行迁移应幂等，实际报错：%v", err)

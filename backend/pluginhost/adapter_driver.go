@@ -83,14 +83,33 @@ func (m *Manager) register(meta driversdk.Meta, link processLink) error {
 		writable := p.Writable
 		// 事件推送同样是可选的每协议能力（见 driversdk.Protocol.Streaming）。
 		streaming := p.Streaming
+		// 长任务/动作同样是可选的每协议能力（见 driversdk.Protocol.Actions）。
+		actionable := p.Actions
 		// 串口代理能力同样按协议声明（见 driversdk.Protocol.SerialProxy）。
 		proxyCapable := p.SerialProxy
 		if err := driver.RegisterExternal(protocol, func() driver.Driver {
 			base := newRemoteDriver(link, protocol, serial, m.opts.Timeouts)
 			base.serialProxyCap = proxyCapable
 			// 能力组合必须用不同的包装类型表达：给 base 无条件加方法会让
-			// `drv.(driver.Writer)` / `drv.(driver.Streamer)` 永远成立。
+			// `drv.(driver.Writer)` / `drv.(driver.Streamer)` / `drv.(driver.Actioner)`
+			// 永远成立，Meta 里的能力声明就形同虚设。
 			switch {
+			case actionable && writable && streaming:
+				wd := newRemoteWritableDriver(link, protocol, serial, m.opts.Timeouts)
+				wd.serialProxyCap = proxyCapable
+				return &remoteActionWritableStreamerDriver{
+					remoteWritableStreamerDriver: &remoteWritableStreamerDriver{remoteWritableDriver: wd},
+				}
+			case actionable && writable:
+				wd := newRemoteWritableDriver(link, protocol, serial, m.opts.Timeouts)
+				wd.serialProxyCap = proxyCapable
+				return &remoteActionWritableDriver{remoteWritableDriver: wd}
+			case actionable && streaming:
+				return &remoteActionStreamerDriver{
+					remoteStreamerDriver: &remoteStreamerDriver{remoteDriver: base},
+				}
+			case actionable:
+				return &remoteActionDriver{remoteDriver: base}
 			case writable && streaming:
 				wd := newRemoteWritableDriver(link, protocol, serial, m.opts.Timeouts)
 				wd.serialProxyCap = proxyCapable

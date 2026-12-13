@@ -190,6 +190,25 @@ func (m *Manager) ProtocolWritable(name string) bool {
 	return false
 }
 
+// ProtocolActions 报告已加载插件是否把协议 name 声明为支持长任务/动作。
+//
+// 与 ProtocolWritable 同一条定位：接口层的能力开关。真正的执行仍以采集引擎
+// 里那个驱动实例是否实现 driver.Actioner 为准；这里用于在任务创建时尽早给出
+// 可读的拒绝理由。插件未加载时返回 false（保守拒绝）。
+func (m *Manager) ProtocolActions(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, lp := range m.plugins {
+		for _, p := range lp.meta.Protocols {
+			if p.Name == name {
+				return p.Actions
+			}
+		}
+	}
+	return false
+}
+
 func isBlankForm(form string) bool {
 	return form == "" || form == "{}"
 }

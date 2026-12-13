@@ -108,6 +108,8 @@ var (
 	// 物模型属性是写入能力的硬上界：点位物理可写（rw_permission 含 W）不代表
 	// 业务语义允许写（属性 access_mode 为 R）。两者都允许才是真的可写。
 	ControlPropertyNotWritableEnum = NewBusinessEnum("40039", "该点位绑定的物模型属性为只读", "err.control_property_not_writable")
+	// 长任务/动作能力（driver.Actioner）是协议级可选声明。
+	ControlActionUnsupportedEnum = NewBusinessEnum("40040", "该协议不支持机器人动作", "err.control_action_unsupported")
 
 	// 局域网设备扫描发现相关错误码。
 	//
@@ -175,6 +177,7 @@ var (
 	RobotTaskInvalidEnum           = NewBusinessEnum("43005", "机器人任务参数不合法", "err.robot_task_invalid")
 	RobotTaskCancelUnsupportedEnum = NewBusinessEnum("43006", "该任务未配置取消点位，无法取消执行中的任务", "err.robot_task_cancel_unsupported")
 	RobotTaskNotActiveEnum         = NewBusinessEnum("43007", "任务不存在或已结束", "err.robot_task_not_active")
+	RobotTaskActionUnsupportedEnum = NewBusinessEnum("43008", "目标设备协议不支持机器人动作", "err.robot_task_action_unsupported")
 
 	// 物模型相关错误码（归属设备域，沿用 4000x 分段）
 	ThingModelExistsEnum            = NewBusinessEnum("41001", "物模型标识或名称已存在", "err.thing_model_exists")

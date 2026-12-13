@@ -42,6 +42,11 @@ type fakeControlRunner struct {
 	writeEntered chan struct{}
 	writeGate    chan struct{}
 	enterOnce    sync.Once
+
+	actionCalls  int
+	actionDevice string
+	actionHandle driver.ActionHandle
+	actionErr    error
 }
 
 func (f *fakeControlRunner) Write(_ context.Context, _ string, reqs []driver.WriteRequest) ([]driver.WriteResult, error) {
@@ -69,15 +74,36 @@ func (f *fakeControlRunner) ReadPoints(_ context.Context, _ string, addrs []po.D
 	return f.readResult, f.readErr
 }
 
+func (f *fakeControlRunner) SendAction(_ context.Context, deviceID string, req driver.ActionRequest) (driver.ActionHandle, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.actionCalls++
+	f.actionDevice = deviceID
+	if f.actionHandle.Name == "" {
+		return driver.ActionHandle{Name: req.Name, GoalID: "g-1", Accepted: true}, nil
+	}
+	return f.actionHandle, f.actionErr
+}
+
+func (f *fakeControlRunner) CancelAction(context.Context, string, driver.ActionRef) error { return nil }
+
+func (f *fakeControlRunner) ActionStatus(context.Context, string, []driver.ActionRef) ([]driver.ActionStatus, error) {
+	return nil, nil
+}
+
 func (f *fakeControlRunner) calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.writeCalls
 }
 
-type fakeWritableSource struct{ writable map[string]bool }
+type fakeWritableSource struct {
+	writable map[string]bool
+	actions  map[string]bool
+}
 
 func (f *fakeWritableSource) ProtocolWritable(protocol string) bool { return f.writable[protocol] }
+func (f *fakeWritableSource) ProtocolActions(protocol string) bool  { return f.actions[protocol] }
 
 func newControlTestService(t *testing.T, enabled bool) (*ControlService, *fakeControlRunner, *fakeWritableSource, *gorm.DB) {
 	t.Helper()
@@ -577,5 +603,43 @@ func TestControlPageLogs(t *testing.T) {
 	// 非法时间
 	if _, err := svc.PageLogs(context.Background(), &dto.PageControlLogDTO{Page: 1, Size: 10, StartTime: "2026/10/31"}); err == nil {
 		t.Fatal("非法时间格式应报错")
+	}
+}
+
+func TestControlServiceSendAction(t *testing.T) {
+	svc, runner, writable, db := newControlTestService(t, true)
+	writable.actions = map[string]bool{"ModBus.TCP": true}
+	seedControlDevice(t, db)
+
+	handle, err := svc.SendAction(context.Background(), "d1", driver.ActionRequest{
+		Name: "/pick", GoalJSON: `{"x":1}`, RequestID: "robotTask:t1",
+	}, "test", "alice")
+	if err != nil {
+		t.Fatalf("SendAction: %v", err)
+	}
+	if !handle.Accepted || handle.GoalID != "g-1" {
+		t.Fatalf("handle = %+v", handle)
+	}
+	if runner.actionCalls != 1 || runner.actionDevice != "d1" {
+		t.Fatalf("下发次数/设备 = %d/%q", runner.actionCalls, runner.actionDevice)
+	}
+
+	var log po.ControlLog
+	if err := db.Where("request_id = ?", "robotTask:t1").First(&log).Error; err != nil {
+		t.Fatalf("动作审计未落库: %v", err)
+	}
+	if log.AddressName != "/pick" || log.ResultValue != "g-1" || log.Code != driver.WriteCodeOK {
+		t.Fatalf("审计 = %+v", log)
+	}
+}
+
+func TestControlServiceSendActionRequiresCapability(t *testing.T) {
+	svc, runner, _, db := newControlTestService(t, true)
+	seedControlDevice(t, db)
+
+	_, err := svc.SendAction(context.Background(), "d1", driver.ActionRequest{Name: "/pick"}, "test", "alice")
+	assertControlCode(t, err, enums.ControlActionUnsupportedEnum.GetCode())
+	if runner.actionCalls != 0 {
+		t.Fatalf("能力未声明时不应调用驱动，实际 %d 次", runner.actionCalls)
 	}
 }

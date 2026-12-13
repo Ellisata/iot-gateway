@@ -144,6 +144,9 @@ func runGateway(stop <-chan struct{}) error {
 	// 而控制服务反过来依赖采集引擎的活会话，直接构造会形成环。
 	// 必须在任务引擎 Start 之前完成，遗留 PENDING 任务的补发才可能成功。
 	deps.TaskEngine.BindDispatcher(deps.ControlService)
+	// 原生动作（driver.Actioner）经同一个控制服务下发/取消/查询；
+	// 绑定失败只影响动作模式任务，点位模式照常工作。
+	deps.TaskEngine.BindActionDispatcher(deps.ControlService)
 
 	// 5. 启动推送引擎（接收采集数据并推送到各通道）。
 	// 先同步完成通道加载，再启动采集：否则采集首轮早于通道就绪时，

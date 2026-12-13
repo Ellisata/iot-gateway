@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -36,10 +37,16 @@ func newRobotTaskServiceDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&po.Device{}, &po.DeviceAddress{}, &po.RobotTask{}, &po.RobotTaskEvent{}); err != nil {
+	if err := db.AutoMigrate(&po.Device{}, &po.DeviceAddress{}, &po.IotProtocol{},
+		&po.RobotTask{}, &po.RobotTaskEvent{}); err != nil {
 		t.Fatalf("AutoMigrate: %v", err)
 	}
-	if err := db.Create(&po.Device{ID: "dev-1", Code: "ROBOT_1", Name: "机械臂", Status: 1}).Error; err != nil {
+	if err := db.Create(&po.IotProtocol{ID: "proto-1", Name: "ROS.TEST"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&po.Device{
+		ID: "dev-1", Code: "ROBOT_1", Name: "机械臂", Status: 1, ProtocolID: "proto-1",
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&po.DeviceAddress{
@@ -78,7 +85,7 @@ func newCreateRequest(statusID string) *dto.CreateRobotTaskDTO {
 func TestCreateRobotTask(t *testing.T) {
 	db := newRobotTaskServiceDB(t)
 	engine := &fakeRobotTaskEngine{}
-	svc := NewRobotTaskService(db, engine)
+	svc := NewRobotTaskService(db, engine, nil)
 
 	got, err := svc.Create(context.Background(), newCreateRequest("state-1"), "admin", "alice")
 	if err != nil {
@@ -97,7 +104,7 @@ func TestCreateRobotTask(t *testing.T) {
 
 func TestCreateRobotTaskRejectsUnreadableStatusPoint(t *testing.T) {
 	db := newRobotTaskServiceDB(t)
-	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{})
+	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{}, nil)
 
 	// cmd-1 只有 W，不能当状态点。
 	if _, err := svc.Create(context.Background(), newCreateRequest("cmd-1"), "admin", "alice"); err == nil {
@@ -107,7 +114,7 @@ func TestCreateRobotTaskRejectsUnreadableStatusPoint(t *testing.T) {
 
 func TestCreateRobotTaskRejectsUnwritableCommand(t *testing.T) {
 	db := newRobotTaskServiceDB(t)
-	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{})
+	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{}, nil)
 
 	req := newCreateRequest("state-1")
 	req.Items[0].DeviceAddressID = "ro-1" // 只读点位
@@ -118,7 +125,7 @@ func TestCreateRobotTaskRejectsUnwritableCommand(t *testing.T) {
 
 func TestCreateRobotTaskRejectsBusyDevice(t *testing.T) {
 	db := newRobotTaskServiceDB(t)
-	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{})
+	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{}, nil)
 
 	if err := db.Create(&po.RobotTask{
 		ID: "busy", TaskType: "other", Status: po.RobotTaskPending,
@@ -128,5 +135,76 @@ func TestCreateRobotTaskRejectsBusyDevice(t *testing.T) {
 	}
 	if _, err := svc.Create(context.Background(), newCreateRequest("state-1"), "admin", "alice"); err == nil {
 		t.Fatal("目标设备已有未完成任务时应拒绝")
+	}
+}
+
+type fakeActionCapability struct{ supported map[string]bool }
+
+func (f *fakeActionCapability) ProtocolActions(protocol string) bool { return f.supported[protocol] }
+
+func newActionCreateRequest() *dto.CreateRobotTaskDTO {
+	return &dto.CreateRobotTaskDTO{
+		TaskType:       "pick_place",
+		TargetDeviceID: "dev-1",
+		ActionName:     "/pick",
+		Goal:           json.RawMessage(`{"target":{"x":1.5}}`),
+		TimeoutMS:      5000,
+	}
+}
+
+func TestCreateRobotTaskActionMode(t *testing.T) {
+	db := newRobotTaskServiceDB(t)
+	engine := &fakeRobotTaskEngine{}
+	svc := NewRobotTaskService(db, engine, &fakeActionCapability{
+		supported: map[string]bool{"ROS.TEST": true},
+	})
+
+	got, err := svc.Create(context.Background(), newActionCreateRequest(), "admin", "alice")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got.ActionName != "/pick" || got.GoalJSON != `{"target":{"x":1.5}}` {
+		t.Fatalf("任务 = %+v", got)
+	}
+	if got.StatusAddressID != "" {
+		t.Errorf("动作模式不应要求状态点位，实际 %q", got.StatusAddressID)
+	}
+	if len(engine.submitted) != 1 || engine.submitted[0].ActionName != "/pick" {
+		t.Fatalf("提交 = %+v", engine.submitted)
+	}
+}
+
+func TestCreateRobotTaskActionModeRejectsItems(t *testing.T) {
+	db := newRobotTaskServiceDB(t)
+	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{}, &fakeActionCapability{
+		supported: map[string]bool{"ROS.TEST": true},
+	})
+
+	req := newActionCreateRequest()
+	req.Items = []dto.RobotTaskItemDTO{{DeviceAddressID: "cmd-1", Value: "1"}}
+	if _, err := svc.Create(context.Background(), req, "admin", "alice"); err == nil {
+		t.Fatal("动作模式与下发点位不能混用")
+	}
+}
+
+func TestCreateRobotTaskActionModeRequiresCapability(t *testing.T) {
+	db := newRobotTaskServiceDB(t)
+	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{}, &fakeActionCapability{})
+
+	if _, err := svc.Create(context.Background(), newActionCreateRequest(), "admin", "alice"); err == nil {
+		t.Fatal("协议未声明 Actions 时应拒绝")
+	}
+}
+
+func TestCreateRobotTaskActionModeGoalMustBeObject(t *testing.T) {
+	db := newRobotTaskServiceDB(t)
+	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{}, &fakeActionCapability{
+		supported: map[string]bool{"ROS.TEST": true},
+	})
+
+	req := newActionCreateRequest()
+	req.Goal = json.RawMessage(`[1,2]`)
+	if _, err := svc.Create(context.Background(), req, "admin", "alice"); err == nil {
+		t.Fatal("goal 不是对象时应拒绝")
 	}
 }
