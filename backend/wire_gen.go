@@ -25,6 +25,7 @@ import (
 	"iot-gateway/runtimecfg"
 	"iot-gateway/service"
 	"iot-gateway/subscribe"
+	"iot-gateway/taskengine"
 	"iot-gateway/triggerrule"
 	"iot-gateway/workerPool"
 	"runtime"
@@ -55,7 +56,8 @@ func InitializeApp() (*AppDependencies, func()) {
 	recorder := metrics.NewRecorder()
 	engine := push.NewEngineWithPolicy(db, config, manager)
 	triggerruleEngine := triggerrule.NewEngine(db, engine)
-	recordSink := NewRecordSink(store, recorder, triggerruleEngine, engine)
+	taskengineEngine := taskengine.NewEngine(db)
+	recordSink := NewRecordSink(store, recorder, triggerruleEngine, taskengineEngine, engine)
 	dispatcher := notify.NewDispatcher(db)
 	alarmEngine := alarm.NewEngine(db, dispatcher)
 	pointEngine := alarm.NewPointEngine(db, dispatcher)
@@ -116,7 +118,9 @@ func InitializeApp() (*AppDependencies, func()) {
 	backupManager := backup.NewManager(config)
 	backupService := service.NewBackupService(backupManager)
 	backupController := controller.NewBackupController(backupService)
-	v := ProvideRouteOptions(manager, userController, deviceController, deviceAddressController, collectorGroupController, triggerRuleController, thingModelController, collectionController, realtimeController, protocolController, pushChannelController, pushChannelFormController, mqttSubscriptionController, pushController, alarmController, alarmWebhookController, alarmWebhookFormController, logFileController, openApiSecretController, openApiSecretService, openApiController, gatewayController, pluginController, deviceScanController, systemConfigController, dashboardController, controlController, backupController)
+	robotTaskService := service.NewRobotTaskService(db, taskengineEngine)
+	robotTaskController := controller.NewRobotTaskController(robotTaskService)
+	v := ProvideRouteOptions(manager, userController, deviceController, deviceAddressController, collectorGroupController, triggerRuleController, thingModelController, collectionController, realtimeController, protocolController, pushChannelController, pushChannelFormController, mqttSubscriptionController, pushController, alarmController, alarmWebhookController, alarmWebhookFormController, logFileController, openApiSecretController, openApiSecretService, openApiController, gatewayController, pluginController, deviceScanController, systemConfigController, dashboardController, controlController, backupController, robotTaskController)
 	ginEngine := router.SetupRouter(v)
 	channelMonitor := alarm.NewChannelMonitor(db, engine, dispatcher)
 	announcer := discovery.NewAnnouncerWithPolicy(config, serviceGatewayService, openApiSecretService, manager)
@@ -137,6 +141,8 @@ func InitializeApp() (*AppDependencies, func()) {
 		DashboardSampler: sampler,
 		WALCheckpointer:  walCheckpointer,
 		BackupManager:    backupManager,
+		TaskEngine:       taskengineEngine,
+		ControlService:   controlService,
 	}
 	return appDependencies, func() {
 	}
@@ -180,6 +186,13 @@ type AppDependencies struct {
 	// BackupManager 本机备份：定时 full、配置变更防抖 config、页面/API 门面。
 	// main 负责 Start/Stop；启动前的待恢复应用不经过它（那时依赖图还没构建）。
 	BackupManager *backup.Manager
+	// TaskEngine 机器人任务引擎。实现 collector.RecordSink（状态点回灌）与
+	// service.RobotTaskEngine（CRUD 后下发/取消）。下发能力由 main 通过
+	// BindDispatcher(ControlService) 延迟绑定，破 collector → sink → taskengine
+	// → ControlService → collector 的构造环。
+	TaskEngine *taskengine.Engine
+	// ControlService 控制下发服务。main 只用它给 TaskEngine 绑定下发器。
+	ControlService *service.ControlService
 }
 
 // NewRecordSink 组装采集记录的扇出接收者。
@@ -187,9 +200,10 @@ type AppDependencies struct {
 // 顺序：实时值快照在前 —— 它是纯内存写，先落快照再交推送引擎，
 // 下游入队/落盘变慢时快照也不会滞后。
 func NewRecordSink(store *realtime.Store, recorder *metrics.Recorder,
-	triggerEngine *triggerrule.Engine, pushEngine *push.Engine) collector.RecordSink {
+	triggerEngine *triggerrule.Engine, taskEngine *taskengine.Engine,
+	pushEngine *push.Engine) collector.RecordSink {
 
-	return collector.MultiSink{store, recorder, triggerEngine, pushEngine}
+	return collector.MultiSink{store, recorder, triggerEngine, taskEngine, pushEngine}
 }
 
 // NewWorkerPool 从配置创建 Worker 池
@@ -230,6 +244,7 @@ func ProvideRouteOptions(
 	dbc *controller.DashboardController,
 	ctrl *controller.ControlController,
 	bkc *controller.BackupController,
+	rtc *controller.RobotTaskController,
 ) []router.RouteOption {
-	return []router.RouteOption{router.WithUserRoutes(uc), router.WithDeviceRoutes(dc), router.WithDeviceAddressRoutes(ac), router.WithCollectorGroupRoutes(cgc), router.WithTriggerRuleRoutes(trc), router.WithThingModelRoutes(tmc), router.WithCollectionRoutes(cc), router.WithRealtimeRoutes(rc), router.WithProtocolRoutes(pc), router.WithPushChannelRoutes(pc2), router.WithPushChannelFormRoutes(pcf), router.WithMqttSubscriptionRoutes(msc), router.WithPushRoutes(pus), router.WithAlarmRoutes(ac2), router.WithAlarmWebhookRoutes(awc), router.WithAlarmWebhookFormRoutes(awfc), router.WithLogFileRoutes(lc), router.WithOpenApiSecretRoutes(oasc), router.WithOpenApiRoutes(oass, oac, dsc), router.WithGatewayRoutes(gc), router.WithPluginRoutes(plc), router.WithDeviceScanRoutes(dsc), router.WithSystemConfigRoutes(scc), router.WithDashboardRoutes(dbc), router.WithControlRoutes(ctrl), router.WithBackupRoutes(bkc), router.WithAgentApiRoutes(rcfg, dc, ac, cgc, trc, tmc, cc, rc, pc, pc2, pcf, msc, pus, ac2, awc, awfc, lc, oasc, gc, plc, dsc, scc, dbc, ctrl)}
+	return []router.RouteOption{router.WithUserRoutes(uc), router.WithDeviceRoutes(dc), router.WithDeviceAddressRoutes(ac), router.WithCollectorGroupRoutes(cgc), router.WithTriggerRuleRoutes(trc), router.WithThingModelRoutes(tmc), router.WithCollectionRoutes(cc), router.WithRealtimeRoutes(rc), router.WithProtocolRoutes(pc), router.WithPushChannelRoutes(pc2), router.WithPushChannelFormRoutes(pcf), router.WithMqttSubscriptionRoutes(msc), router.WithPushRoutes(pus), router.WithAlarmRoutes(ac2), router.WithAlarmWebhookRoutes(awc), router.WithAlarmWebhookFormRoutes(awfc), router.WithLogFileRoutes(lc), router.WithOpenApiSecretRoutes(oasc), router.WithOpenApiRoutes(oass, oac, dsc, rtc), router.WithGatewayRoutes(gc), router.WithPluginRoutes(plc), router.WithDeviceScanRoutes(dsc), router.WithSystemConfigRoutes(scc), router.WithDashboardRoutes(dbc), router.WithControlRoutes(ctrl), router.WithBackupRoutes(bkc), router.WithRobotTaskRoutes(rtc), router.WithAgentApiRoutes(rcfg, dc, ac, cgc, trc, tmc, cc, rc, pc, pc2, pcf, msc, pus, ac2, awc, awfc, lc, oasc, gc, plc, dsc, scc, dbc, ctrl)}
 }

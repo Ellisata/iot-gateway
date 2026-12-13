@@ -140,6 +140,10 @@ func runGateway(stop <-chan struct{}) error {
 	// 规则引擎的读点能力只能在采集引擎构造之后绑定（两者构成 Wire 构造环）。
 	// 必须在采集启动前完成：首个 sink 回调到达时就要能判定与读点。
 	deps.TriggerEngine.BindCollector(deps.CollectorEngine)
+	// 任务引擎的下发能力同样只能延迟绑定：taskengine 是采集 sink 的消费方，
+	// 而控制服务反过来依赖采集引擎的活会话，直接构造会形成环。
+	// 必须在任务引擎 Start 之前完成，遗留 PENDING 任务的补发才可能成功。
+	deps.TaskEngine.BindDispatcher(deps.ControlService)
 
 	// 5. 启动推送引擎（接收采集数据并推送到各通道）。
 	// 先同步完成通道加载，再启动采集：否则采集首轮早于通道就绪时，
@@ -210,6 +214,15 @@ func runGateway(stop <-chan struct{}) error {
 		logger.Error("trigger rule engine start failed: %v", err)
 	}
 
+	// 8.2 启动机器人任务引擎。
+	//
+	// 与规则引擎同位置：采集记录到达时任务索引已就绪。启动后先判掉上一进程
+	// 遗留的 RUNNING 任务，PENDING 任务等采集与插件就绪后由周期扫描补发，
+	// 不在启动瞬间下发（否则会因设备尚未连接而被判失败）。
+	if err := deps.TaskEngine.Start(); err != nil {
+		logger.Error("robot task engine start failed: %v", err)
+	}
+
 	// 9. 启动采集引擎
 	go func() {
 		if err := deps.CollectorEngine.Start(); err != nil {
@@ -247,7 +260,10 @@ func runGateway(stop <-chan struct{}) error {
 	defer deps.Subscription.Stop()
 	// TriggerEngine 在 Subscription 之后注册（比订阅先停）：触发读点停止。
 	defer deps.TriggerEngine.Stop()
-	// CollectorEngine 最后注册（最先执行）：停轮询与 sink 回调，规则引擎不再收到新样本。
+	// TaskEngine 在 TriggerEngine 之后注册（比规则引擎先停）：此时采集已停，
+	// 不再有状态回灌；在飞的下发请求最多等一次控制调用超时。
+	defer deps.TaskEngine.Stop()
+	// CollectorEngine 最后注册（最先执行）：停轮询与 sink 回调，规则/任务引擎不再收到新样本。
 	defer deps.CollectorEngine.Stop()
 	defer deps.AlarmMonitor.Stop()
 	defer deps.Discovery.Stop()

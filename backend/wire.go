@@ -37,6 +37,7 @@ import (
 	"iot-gateway/runtimecfg"
 	"iot-gateway/service"
 	"iot-gateway/subscribe"
+	"iot-gateway/taskengine"
 	"iot-gateway/triggerrule"
 	"iot-gateway/workerPool"
 )
@@ -77,6 +78,13 @@ type AppDependencies struct {
 	// BackupManager 本机备份：定时 full、配置变更防抖 config、页面/API 门面。
 	// main 负责 Start/Stop；启动前的待恢复应用不经过它（那时依赖图还没构建）。
 	BackupManager *backup.Manager
+	// TaskEngine 机器人任务引擎。实现 collector.RecordSink（状态点回灌）与
+	// service.RobotTaskEngine（CRUD 后下发/取消）。下发能力由 main 通过
+	// BindDispatcher(ControlService) 延迟绑定，破 collector → sink → taskengine
+	// → ControlService → collector 的构造环。
+	TaskEngine *taskengine.Engine
+	// ControlService 控制下发服务。main 只用它给 TaskEngine 绑定下发器。
+	ControlService *service.ControlService
 }
 
 // InitializeApp 构建完整的应用依赖图
@@ -106,6 +114,10 @@ func InitializeApp() (*AppDependencies, func()) {
 		wire.Bind(new(triggerrule.Pusher), new(*push.Engine)),
 		wire.Bind(new(service.TriggerRuleReloader), new(*triggerrule.Engine)),
 		wire.Bind(new(service.TriggerRuleLiveReader), new(*triggerrule.Engine)),
+		// 机器人任务引擎：既是 collector.RecordSink（状态点回灌），又是
+		// service.RobotTaskEngine（创建/取消）。下发器在 main 里延迟绑定。
+		taskengine.NewEngine,
+		wire.Bind(new(service.RobotTaskEngine), new(*taskengine.Engine)),
 		// 外部 MQTT 订阅管理器：订阅数据经映射转换后只投递到时序数据库通道。
 		// Sink 绑定到推送引擎的 PushRecordsToTimeSeries（见 push/engine.go）。
 		subscribe.NewManager,
@@ -196,10 +208,12 @@ func InitializeApp() (*AppDependencies, func()) {
 // 顺序：实时值快照在前 —— 它是纯内存写，先落快照再交推送引擎，
 // 下游入队/落盘变慢时快照也不会滞后。
 func NewRecordSink(store *realtime.Store, recorder *metrics.Recorder,
-	triggerEngine *triggerrule.Engine, pushEngine *push.Engine) collector.RecordSink {
-	// 规则引擎是纯内存判定，排在推送之前：推送阻塞/丢弃不能拖慢事件检测。
+	triggerEngine *triggerrule.Engine, taskEngine *taskengine.Engine,
+	pushEngine *push.Engine) collector.RecordSink {
+	// 规则引擎与任务引擎都是纯内存判定/非阻塞入队，排在推送之前：
+	// 推送阻塞/丢弃不能拖慢事件检测与任务状态跟踪。
 	// 计数器也排在推送之前：推送阻塞或丢弃时，采集吞吐仍然准确。
-	return collector.MultiSink{store, recorder, triggerEngine, pushEngine}
+	return collector.MultiSink{store, recorder, triggerEngine, taskEngine, pushEngine}
 }
 
 // NewWorkerPool 从配置创建 Worker 池
@@ -241,6 +255,7 @@ func ProvideRouteOptions(
 	dbc *controller.DashboardController,
 	ctrl *controller.ControlController,
 	bkc *controller.BackupController,
+	rtc *controller.RobotTaskController,
 ) []router.RouteOption {
 	return []router.RouteOption{
 		router.WithUserRoutes(uc),
@@ -261,7 +276,7 @@ func ProvideRouteOptions(
 		router.WithAlarmWebhookFormRoutes(awfc),
 		router.WithLogFileRoutes(lc),
 		router.WithOpenApiSecretRoutes(oasc),
-		router.WithOpenApiRoutes(oass, oac, dsc),
+		router.WithOpenApiRoutes(oass, oac, dsc, rtc),
 		router.WithGatewayRoutes(gc),
 		router.WithPluginRoutes(plc),
 		router.WithDeviceScanRoutes(dsc),
@@ -269,6 +284,7 @@ func ProvideRouteOptions(
 		router.WithDashboardRoutes(dbc),
 		router.WithControlRoutes(ctrl),
 		router.WithBackupRoutes(bkc),
+		router.WithRobotTaskRoutes(rtc),
 		// dsh（AI Agent）调用面：把上述领域路由再挂一遍到 /agentApi（**无鉴权，
 		// 出厂关闭**，由运行期开关 agentApi.enabled 控制）。
 		// 刻意放在最后 —— 它复用同一批 controller，与前面各 With* 无顺序依赖。

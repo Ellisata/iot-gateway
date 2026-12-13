@@ -67,7 +67,7 @@ func TestOpenApiThingModelBatchUpsertEndToEnd(t *testing.T) {
 		service.NewMqttSubscriptionService(db, nil),
 	), controlSvc, service.NewThingModelService(db), nil, nil, nil, nil, nil)
 	engine := gin.New()
-	router.OpenApiRoutes(engine, secretSvc, openApiCtrl, controller.NewDeviceScanController(nil))
+	router.OpenApiRoutes(engine, secretSvc, openApiCtrl, controller.NewDeviceScanController(nil), nil)
 
 	const body = `{"models":[{
 		"code":"th_sensor",

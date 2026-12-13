@@ -20,7 +20,8 @@ import (
 // （局域网探测）外，其余接口均为只读查询。这些写/探测入口的共同前提是：
 // 密钥持有者本就是受信管理者。
 func OpenApiRoutes(r gin.IRouter, oass *service.OpenApiSecretService,
-	oac *controller.OpenApiController, dsc *controller.DeviceScanController) {
+	oac *controller.OpenApiController, dsc *controller.DeviceScanController,
+	rtc *controller.RobotTaskController) {
 	openApi := r.Group("/openApi", middleware.OpenApiAuthMiddleware(oass))
 	{
 		// 对外只读查询
@@ -53,6 +54,14 @@ func OpenApiRoutes(r gin.IRouter, oass *service.OpenApiSecretService,
 		// 仍需 control.enabled + 协议 Writable + 点位 W 权限三层同时满足。
 		openApi.GET("/control/capability", oac.ControlCapability)
 		openApi.POST("/control/write", oac.WriteControl)
+
+		// 机器人任务编排：创建任务会经控制服务向机器人下发命令点位，风险等级
+		// 与控制下发相同；查询/事件为只读。状态由采集引擎回灌，不额外触达设备。
+		openApi.POST("/robotTask/create", rtc.Create)
+		openApi.GET("/robotTask/page", rtc.Page)
+		openApi.GET("/robotTask/get", rtc.Get)
+		openApi.GET("/robotTask/events", rtc.Events)
+		openApi.POST("/robotTask/cancel", rtc.Cancel)
 
 		// ==================== 配置同步（管理平台统一配置管理） ====================
 		// 读接口返回的 payload 就是管理平台应保存的期望态，密钥字段已脱敏；

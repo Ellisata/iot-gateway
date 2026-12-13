@@ -167,6 +167,15 @@ var (
 	// 删设备会级联删掉名下采集组：若有组被推送通道订阅，同样先让用户解除引用。
 	DeviceReferencedByPushChannelEnum = NewBusinessEnum("40065", "设备下的采集组已被推送通道订阅，请先修改或删除相关推送通道", "err.device_referenced_by_push_channel")
 
+	// 机器人任务相关错误码（任务编排域，4300x 分段）
+	RobotTaskNotExistsEnum         = NewBusinessEnum("43001", "机器人任务不存在", "err.robot_task_not_found")
+	RobotTaskDeviceNotExistsEnum   = NewBusinessEnum("43002", "任务目标设备不存在或未启用", "err.robot_task_device_not_found")
+	RobotTaskDeviceBusyEnum        = NewBusinessEnum("43003", "目标设备已有未完成的机器人任务", "err.robot_task_device_busy")
+	RobotTaskAddressInvalidEnum    = NewBusinessEnum("43004", "任务引用的状态点位或下发点位不合法", "err.robot_task_address_invalid")
+	RobotTaskInvalidEnum           = NewBusinessEnum("43005", "机器人任务参数不合法", "err.robot_task_invalid")
+	RobotTaskCancelUnsupportedEnum = NewBusinessEnum("43006", "该任务未配置取消点位，无法取消执行中的任务", "err.robot_task_cancel_unsupported")
+	RobotTaskNotActiveEnum         = NewBusinessEnum("43007", "任务不存在或已结束", "err.robot_task_not_active")
+
 	// 物模型相关错误码（归属设备域，沿用 4000x 分段）
 	ThingModelExistsEnum            = NewBusinessEnum("41001", "物模型标识或名称已存在", "err.thing_model_exists")
 	ThingModelNotExistsEnum         = NewBusinessEnum("41002", "物模型不存在", "err.thing_model_not_found")

@@ -71,6 +71,7 @@ func newTestEngineWithReader(cfg runtimecfg.Reader) *gin.Engine {
 		(*controller.DashboardController)(nil),
 		(*controller.ControlController)(nil),
 		(*controller.BackupController)(nil),
+		(*controller.RobotTaskController)(nil),
 	))
 }
 
@@ -94,6 +95,10 @@ func registeredRoutes(e *gin.Engine) map[string]bool {
 //   - 用户/账号接口整组**刻意**不镜像：/profile 与 /user/password 依赖 JWT 注入的
 //     身份（本分组免鉴权，永远调不通）；login 对 dsh 无用途；users 的增删改是
 //     账号管理动作，回归管理端（JWT）。理由同见 agentApiRouter.go 文件头。
+//   - /robotTask/* 整组**刻意**不镜像：创建任务会经控制服务向现场机器人下发命令，
+//     与 control/write 同级风险；/agentApi 免鉴权，机器人任务只允许管理员 JWT 或
+//     开放接口（X-Api-Key）调用。只读的 page/get/events 一并不挂，避免把任务
+//     列表（含设备与操作人）暴露给任何能访问端口的主机。
 //
 // 注意 /openApiSecret/* 不在此列 —— 它以 /openApiSecret 开头，不是 /openApi/ 分段，
 // 属于内部接口，应当在 /agentApi 下有镜像。
@@ -102,6 +107,7 @@ func isMirroredElsewhere(path string) bool {
 		path == "/admin" || strings.HasPrefix(path, "/admin/") ||
 		strings.HasPrefix(path, "/openApi/") ||
 		strings.HasPrefix(path, "/backup/") ||
+		strings.HasPrefix(path, "/robotTask/") ||
 		isUserAccountPath(path)
 }
 

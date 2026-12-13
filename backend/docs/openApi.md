@@ -1931,6 +1931,58 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 - 通道不在引擎里时返回 `active=false` 与 `messages=[]`，**不返回 404**，调用方应显示「未运行」；
 - 旧版网关没有该接口，会返回 404，调用方应提示升级网关。
 
+### 4.24 机器人任务编排
+
+把"给机器人下发命令并跟踪完成"封装为一个任务资源。网关只做上层编排：任务创建后
+通过控制服务向目标设备的下发点位写值，再**从状态点位读出执行状态**，不计算轨迹。
+
+| 方法 | 路径 | 说明 |
+| ---- | ---- | ---- |
+| POST | `/openApi/robotTask/create` | 创建并异步下发任务（写接口） |
+| GET | `/openApi/robotTask/page` | 任务分页（`page`/`size` 必填，`status`/`taskType`/`targetDeviceId`/`targetDeviceCode` 可选） |
+| GET | `/openApi/robotTask/get?id=` | 任务详情 |
+| GET | `/openApi/robotTask/events?taskId=` | 状态迁移事件（可选 `limit`，默认 100，最大 500） |
+| POST | `/openApi/robotTask/cancel` | 取消任务（`{"id":"..."}`） |
+
+创建请求：
+
+```json
+{
+  "taskType": "cnc_unloading",
+  "targetDeviceCode": "ROBOT_1",
+  "sourceDeviceId": "CNC_001",
+  "statusAddressId": "addr-state",
+  "cancelAddressId": "addr-cancel",
+  "timeoutMs": 60000,
+  "items": [{"deviceAddressId": "addr-cmd-x", "value": "1.5"}]
+}
+```
+
+| 字段 | 说明 |
+| ---- | ---- |
+| `taskType` | 业务任务类型（≤64），仅用于筛选与展示 |
+| `targetDeviceId` / `targetDeviceCode` | 二选一，目标机器人设备 |
+| `sourceDeviceId` | 可选，触发任务的来源设备（如 CNC） |
+| `statusAddressId` | **必填**，目标设备上可读的状态点位。ROS 2 行动作为 `action:/名称#_state` |
+| `items` | 1–50 个下发点位，必须是目标设备上 `rw_permission` 含 `W` 的点位 |
+| `cancelAddressId` | 可选，取消点位；为空时执行中的任务不允许取消 |
+| `timeoutMs` | 从下发成功起算的时限，0 表示默认 60000（允许 1000–86400000） |
+
+任务状态：`PENDING`（排队）→ `RUNNING`（已下发，等待状态点给出终态）→
+`SUCCEEDED` / `FAILED` / `TIMEOUT` / `CANCELLED`。状态点取值映射：
+`SUCCEEDED`→成功；`ABORTED`/`CANCELED`→失败；`TIMEOUT`→超时；
+`ACCEPTED`/`EXECUTING`/`CANCELING`→继续等待。
+
+注意：
+
+- **创建成功不等于机器人执行完成**，只看 `status` 字段；与 `/control/write` 一样受
+  `control.enabled`、协议 `Writable` 与点位 `W` 权限约束；
+- 同一目标设备最多一条 `PENDING`/`RUNNING` 任务，重复创建返回 `43003`；
+- 下发依赖采集引擎的活会话，设备离线时任务会以 `FAILED` 结束（错误信息来自控制服务）；
+- 状态点记录必须带源端时间（驱动填 `ReadResult.TimestampMS`，如 ROS 2 的 Action
+  状态点），网关据此丢弃"下发之前采集到的旧状态"，不会把上一个任务的结果当成
+  本次结果；没有源端时间的状态点无法做这层保护。
+
 ## 5. 错误码总表
 
 开放接口可能返回的错误码如下（完整列表见本节，其他内部错误码不会出现在开放接口中）：
@@ -1957,6 +2009,13 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 | `40037` | 200 | 控制下发失败（链路错误，状态未知） | 先回读/现场确认，再决定是否换 `requestId` 重试 |
 | `40038` | 200 | 控制下发过于频繁 | 按设备级/点位级限流退避后重试 |
 | `40039` | 200 | 该点位绑定的物模型属性为只读 | 点位绑定的属性 `access_mode` 需为 `W` 或 `RW`；改属性模式或解绑后重试 |
+| `43001` | 200 | 机器人任务不存在 | 核对任务 ID |
+| `43002` | 200 | 任务目标设备不存在或未启用 | 核对 `targetDeviceId` / `targetDeviceCode` 与设备状态 |
+| `43003` | 200 | 目标设备已有未完成的任务 | 等当前任务结束或先取消 |
+| `43004` | 200 | 任务引用的状态/下发点位不合法 | 状态点位需可读、下发点位需可写且属于目标设备 |
+| `43005` | 200 | 机器人任务参数不合法 | 按 msg 修正类型、超时或点位引用 |
+| `43006` | 200 | 该任务未配置取消点位 | 执行中的任务无法取消；等其结束或在设备侧处理 |
+| `43007` | 200 | 任务不存在或已结束 | 只有 `PENDING`/`RUNNING` 任务可以取消 |
 | `10001` | 200 | 物模型/属性条目参数校验失败（逐条） | 按 `models[].errorMessage` 修正名称、枚举值、长度或数量上限 |
 | `41001` | 200 | 物模型名称已存在，或批次内 `code` 重复（逐条） | 模型名称全局唯一；换一个名称，或修正批次内重复的 `code` |
 | `41003` | 200 | 批次内属性标识符重复（逐条） | 同一批次内同一模型的 `identifier` 只能出现一次 |

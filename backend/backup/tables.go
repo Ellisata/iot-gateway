@@ -37,6 +37,8 @@ var runtimeTables = []string{
 	"control_log",
 	"trigger_rule_record",
 	"point_threshold_record",
+	"robot_task",
+	"robot_task_event",
 }
 
 // schemaMigrationsTable 由迁移器维护，config 快照不复制它：临时库已经按
