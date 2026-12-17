@@ -24,6 +24,7 @@ var ConfigTables = []string{
 	"mqtt_subscription",
 	"mqtt_subscription_device_point",
 	"trigger_rule",
+	"robot_task_def",
 	"system_config",
 	"open_api_secret",
 }
@@ -37,7 +38,7 @@ var runtimeTables = []string{
 	"control_log",
 	"trigger_rule_record",
 	"point_threshold_record",
-	"robot_task",
+	"robot_task_run",
 	"robot_task_event",
 }
 

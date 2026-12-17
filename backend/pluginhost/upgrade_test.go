@@ -176,10 +176,14 @@ func TestRegistrationSigIgnoresCosmeticFields(t *testing.T) {
 		{"加协议", func(m *driversdk.Meta) { m.Protocols = append(m.Protocols, driversdk.Protocol{Name: "Acme.UDP"}) }},
 		{"改协议名", func(m *driversdk.Meta) { m.Protocols[0].Name = "Acme.TCP2" }},
 		{"翻转 SerialExclusive", func(m *driversdk.Meta) { m.Protocols[0].SerialExclusive = true }},
-		// Writable/Streaming 决定工厂返回的实例是否实现对应可选接口，必须参与比对。
-		// 漏掉时热升级只更新 lp.meta：能力检查说可写/可推，而既有实例仍不带接口。
+		// Writable/Streaming/Actions 决定工厂返回的实例是否实现对应可选接口，
+		// SerialProxy 决定实例的 SupportsSerialProxy 返回值；都必须参与比对。
+		// 漏掉时热升级只更新 lp.meta：能力检查说可写/可推/可执行动作，而既有实例
+		// 仍不带接口或仍报告不支持代理。
 		{"翻转 Writable", func(m *driversdk.Meta) { m.Protocols[0].Writable = true }},
 		{"翻转 Streaming", func(m *driversdk.Meta) { m.Protocols[0].Streaming = true }},
+		{"翻转 Actions", func(m *driversdk.Meta) { m.Protocols[0].Actions = true }},
+		{"翻转 SerialProxy", func(m *driversdk.Meta) { m.Protocols[0].SerialProxy = true }},
 		{"加类型", func(m *driversdk.Meta) {
 			m.Types = append(m.Types, &driver.DataType{Name: "int32", Kind: driver.KindInt, Size: 4})
 		}},
@@ -202,13 +206,13 @@ func TestRegistrationSigIgnoresCosmeticFields(t *testing.T) {
 	}
 }
 
-// TestNeedsTaskRebuild 只有「协议名集合」「SerialExclusive」「Writable」与
-// 「Streaming」才需要重建采集任务。
+// TestNeedsTaskRebuild 只有「协议名集合」与各协议能力标记（SerialExclusive /
+// Writable / Streaming / Actions / SerialProxy）变化才需要重建采集任务。
 //
 // 采集任务在建任务时就固化了这几件事（collector.serialExclusive、
-// 「哪些设备能建出驱动」、驱动实例是否实现 driver.Writer / driver.Streamer）；
-// 类型表 / TypeMap / scope 都是查询时现算的。判宽的代价是每次改类型都白白
-// 中断全部采集。
+// 「哪些设备能建出驱动」、驱动实例是否实现 driver.Writer / driver.Streamer /
+// driver.Actioner、是否支持串口代理）；类型表 / TypeMap / scope 都是查询时现算的。
+// 判宽的代价是每次改类型都白白中断全部采集。
 func TestNeedsTaskRebuild(t *testing.T) {
 	meta := func(scope string, protocols ...driversdk.Protocol) driversdk.Meta {
 		return driversdk.Meta{Scope: scope, Protocols: protocols}
@@ -228,9 +232,12 @@ func TestNeedsTaskRebuild(t *testing.T) {
 		{"删协议", meta("a", tcp, rtu), meta("a", tcp), true},
 		{"换协议名", meta("a", tcp), meta("a", rtu), true},
 		{"翻转 SerialExclusive", meta("a", tcp), meta("a", driversdk.Protocol{Name: "Acme.TCP", SerialExclusive: true}), true},
-		// 既有驱动的具体类型在创建时就定死了；不重建任务，旧实例永远不是 Writer/Streamer。
+		// 既有驱动的具体类型/能力字段在创建时就定死了；不重建任务，旧实例永远
+		// 不是 Writer/Streamer/Actioner，也永远报告不支持串口代理。
 		{"翻转 Writable", meta("a", tcp), meta("a", driversdk.Protocol{Name: "Acme.TCP", Writable: true}), true},
 		{"翻转 Streaming", meta("a", tcp), meta("a", driversdk.Protocol{Name: "Acme.TCP", Streaming: true}), true},
+		{"翻转 Actions", meta("a", tcp), meta("a", driversdk.Protocol{Name: "Acme.TCP", Actions: true}), true},
+		{"翻转 SerialProxy", meta("a", tcp), meta("a", driversdk.Protocol{Name: "Acme.TCP", SerialProxy: true}), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

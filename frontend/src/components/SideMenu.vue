@@ -75,6 +75,22 @@
         </el-menu-item>
       </el-sub-menu>
 
+      <!-- 机器人任务 -->
+      <el-sub-menu index="/robot-task">
+        <template #title>
+          <el-icon><MenuIcon name="robotTask" /></el-icon>
+          <span>{{ t('menu.robotTask') }}</span>
+        </template>
+        <el-menu-item index="/robot-task/def">
+          <el-icon><MenuIcon name="robotTaskDef" /></el-icon>
+          <template #title>{{ t('menu.robotTaskDef') }}</template>
+        </el-menu-item>
+        <el-menu-item index="/robot-task/run">
+          <el-icon><MenuIcon name="robotTaskRun" /></el-icon>
+          <template #title>{{ t('menu.robotTaskRun') }}</template>
+        </el-menu-item>
+      </el-sub-menu>
+
       <!-- 数据推送 -->
       <el-sub-menu index="/data-push">
         <template #title>

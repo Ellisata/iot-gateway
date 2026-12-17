@@ -10,11 +10,22 @@ import (
 )
 
 // RobotTaskRoutes 机器人任务编排（管理端，JWT）。
+//
+// 任务定义（/robotTaskDef）是可复用配置的 CRUD；执行记录（/robotTaskRun）
+// 是每次执行的结果与生命周期跟踪。
 func RobotTaskRoutes(r gin.IRouter, ctr *controller.RobotTaskController) {
-	group := r.Group("/robotTask")
-	group.POST("/create", ctr.Create)
-	group.GET("/page", ctr.Page)
-	group.GET("/get", ctr.Get)
-	group.GET("/events", ctr.Events)
-	group.POST("/cancel", ctr.Cancel)
+	def := r.Group("/robotTaskDef")
+	def.POST("/create", ctr.CreateDef)
+	def.POST("/update", ctr.UpdateDef)
+	def.POST("/delete", ctr.DeleteDef)
+	def.GET("/page", ctr.PageDef)
+	def.GET("/get", ctr.GetDef)
+
+	run := r.Group("/robotTaskRun")
+	run.POST("/execute", ctr.Execute)
+	run.POST("/reExecute", ctr.ReExecute)
+	run.GET("/page", ctr.PageRun)
+	run.GET("/get", ctr.GetRun)
+	run.GET("/events", ctr.Events)
+	run.POST("/cancel", ctr.Cancel)
 }

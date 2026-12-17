@@ -55,13 +55,21 @@ func OpenApiRoutes(r gin.IRouter, oass *service.OpenApiSecretService,
 		openApi.GET("/control/capability", oac.ControlCapability)
 		openApi.POST("/control/write", oac.WriteControl)
 
-		// 机器人任务编排：创建任务会经控制服务向机器人下发命令点位，风险等级
-		// 与控制下发相同；查询/事件为只读。状态由采集引擎回灌，不额外触达设备。
-		openApi.POST("/robotTask/create", rtc.Create)
-		openApi.GET("/robotTask/page", rtc.Page)
-		openApi.GET("/robotTask/get", rtc.Get)
-		openApi.GET("/robotTask/events", rtc.Events)
-		openApi.POST("/robotTask/cancel", rtc.Cancel)
+		// 机器人任务编排：任务定义（可复用配置）与执行记录分离。
+		// 执行任务会经控制服务向机器人下发命令点位/动作，风险等级与控制下发相同；
+		// 定义读写与执行查询/事件不直接触达设备。
+		openApi.POST("/robotTaskDef/create", rtc.CreateDef)
+		openApi.POST("/robotTaskDef/update", rtc.UpdateDef)
+		openApi.POST("/robotTaskDef/delete", rtc.DeleteDef)
+		openApi.GET("/robotTaskDef/page", rtc.PageDef)
+		openApi.GET("/robotTaskDef/get", rtc.GetDef)
+
+		openApi.POST("/robotTaskRun/execute", rtc.Execute)
+		openApi.POST("/robotTaskRun/reExecute", rtc.ReExecute)
+		openApi.GET("/robotTaskRun/page", rtc.PageRun)
+		openApi.GET("/robotTaskRun/get", rtc.GetRun)
+		openApi.GET("/robotTaskRun/events", rtc.Events)
+		openApi.POST("/robotTaskRun/cancel", rtc.Cancel)
 
 		// ==================== 配置同步（管理平台统一配置管理） ====================
 		// 读接口返回的 payload 就是管理平台应保存的期望态，密钥字段已脱敏；

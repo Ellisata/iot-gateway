@@ -100,6 +100,20 @@ const routes = [
         meta: { titleKey: 'menu.triggerRule', icon: 'Bolt' },
       },
       {
+        // 机器人任务定义：可复用配置的 CRUD，保存后在列表里执行。
+        path: 'robot-task/def',
+        name: 'GatewayRobotTaskDef',
+        component: () => import('@/views/industrial/robot-task-def/IndexView.vue'),
+        meta: { titleKey: 'menu.robotTaskDef', icon: 'Cpu' },
+      },
+      {
+        // 机器人任务执行记录：每次执行对定义参数做快照并跟踪生命周期。
+        path: 'robot-task/run',
+        name: 'GatewayRobotTaskRun',
+        component: () => import('@/views/industrial/robot-task-run/IndexView.vue'),
+        meta: { titleKey: 'menu.robotTaskRun', icon: 'List' },
+      },
+      {
         path: 'industrial/trigger-rule-record',
         name: 'GatewayTriggerRuleRecord',
         component: () => import('@/views/industrial/trigger-rule-record/IndexView.vue'),

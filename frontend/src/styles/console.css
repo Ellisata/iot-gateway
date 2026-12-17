@@ -1015,6 +1015,40 @@
   background: var(--surface);
 }
 
+/* 机器人任务弹窗：与点位 / 物模型表单同一套版式 —— 页头渐变、
+   正文卡片分组、内容长时 body 自滚。选择器带上 .iot-dialog 是为了
+   压过前面那条通用的 .iot-dialog .el-dialog__footer（否则页脚会多 4px 下边距）。 */
+.iot-dialog.robot-task-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(92vh - 24px);
+  margin-top: 6vh;
+}
+
+.iot-dialog.robot-task-dialog .el-dialog__header,
+.iot-dialog.robot-task-dialog .el-dialog__footer {
+  flex: none;
+}
+
+.iot-dialog.robot-task-dialog .el-dialog__header {
+  padding: 22px 26px 18px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcfe 100%);
+}
+
+.iot-dialog.robot-task-dialog .el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+
+.iot-dialog.robot-task-dialog .el-dialog__footer {
+  padding: 14px 24px;
+  background: var(--surface);
+}
+
 /* 点位选择弹窗：页头渐变、页脚白面，正文改用画布色，把两侧白卡托起来 */
 .point-picker-dialog .el-dialog__header {
   padding: 22px 26px 18px;

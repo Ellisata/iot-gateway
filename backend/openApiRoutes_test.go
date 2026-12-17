@@ -76,6 +76,18 @@ func TestOpenApiRoutesRegistered(t *testing.T) {
 		"GET /openApi/plugin/info",
 		"GET /openApi/plugin/status",
 		"POST /openApi/plugin/importPlugin",
+		// 机器人任务编排（任务定义 + 执行记录）
+		"POST /openApi/robotTaskDef/create",
+		"POST /openApi/robotTaskDef/update",
+		"POST /openApi/robotTaskDef/delete",
+		"GET /openApi/robotTaskDef/page",
+		"GET /openApi/robotTaskDef/get",
+		"POST /openApi/robotTaskRun/execute",
+		"POST /openApi/robotTaskRun/reExecute",
+		"GET /openApi/robotTaskRun/page",
+		"GET /openApi/robotTaskRun/get",
+		"GET /openApi/robotTaskRun/events",
+		"POST /openApi/robotTaskRun/cancel",
 	}
 	for _, key := range want {
 		if !routes[key] {

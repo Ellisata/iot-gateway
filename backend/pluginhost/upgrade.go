@@ -27,15 +27,18 @@ type typeSig struct {
 
 // protocolSig 单个协议在注册面里的可比较指纹。
 //
-// 三项都决定工厂返回的驱动实例**具体实现哪些接口**：SerialExclusive 决定是否
-// 实现 driver.SerialExclusive，Writable 决定是否实现 driver.Writer，Streaming
-// 决定是否实现 driver.Streamer。实例的具体类型在 driver.Create 时就固化了，
-// 事后改 Meta 不会改变既有实例 —— 所以漏掉任何一项，注册表与插件实际能力就
-// 会静默错配。
+// 这些字段都决定工厂返回的驱动实例**具体实现哪些接口**或在创建时固化的
+// 能力：SerialExclusive 决定是否实现 driver.SerialExclusive，Writable 决定
+// 是否实现 driver.Writer，Streaming 决定是否实现 driver.Streamer，Actions 决定
+// 是否实现 driver.Actioner，SerialProxy 决定 SupportsSerialProxy 的返回值。
+// 实例的具体形态在 driver.Create 时就固化了，事后改 Meta 不会改变既有实例 ——
+// 所以漏掉任何一项，注册表与插件实际能力就会静默错配。
 type protocolSig struct {
 	serialExclusive bool
 	writable        bool
 	streaming       bool
+	actions         bool
+	serialProxy     bool
 }
 
 func protocolSigOf(p driversdk.Protocol) protocolSig {
@@ -43,6 +46,8 @@ func protocolSigOf(p driversdk.Protocol) protocolSig {
 		serialExclusive: p.SerialExclusive,
 		writable:        p.Writable,
 		streaming:       p.Streaming,
+		actions:         p.Actions,
+		serialProxy:     p.SerialProxy,
 	}
 }
 
@@ -52,7 +57,7 @@ func protocolSigOf(p driversdk.Protocol) protocolSig {
 // iot_protocol 供给，而供给从不覆盖已有行，因此不参与比较。
 type registrationSig struct {
 	scope     string
-	protocols map[string]protocolSig // 协议名 → {SerialExclusive, Writable, Streaming}
+	protocols map[string]protocolSig // 协议名 → {SerialExclusive, Writable, Streaming, Actions, SerialProxy}
 	types     map[string]typeSig     // 小写内部类型名 → {Kind,Size}
 	typeMap   map[string]string      // 通用类型名 → 内部类型名
 }
@@ -123,11 +128,12 @@ func (s registrationSig) equal(o registrationSig) bool {
 //
 // 采集任务在建任务时就固化了三件事：每台设备的锁粒度（serialExclusive，见
 // collector/task.go 的 serialExclusive）、「哪些设备能建出驱动」（协议名集合），
-// 以及**驱动实例的具体类型** —— 它是否实现 driver.Writer / driver.Streamer
-// 在 driver.Create 时就定下来了。因此 Writable/Streaming 翻转也必须重建：
-// 否则 Manager 的 meta 说协议可写/可推，而任务里那个旧实例仍会在
-// `drv.(driver.Writer)` / `drv.(driver.Streamer)` 上断言失败，表现为
-// "能力检查通过、下发却报不支持"或"流从未建立"。
+// 以及**驱动实例的具体类型** —— 它是否实现 driver.Writer / driver.Streamer /
+// driver.Actioner、SupportsSerialProxy 返回什么，都在 driver.Create 时就定下来了。
+// 因此 Writable/Streaming/Actions/SerialProxy 翻转也必须重建：否则 Manager 的
+// meta 说协议可写/可推/可执行动作，而任务里那个旧实例仍会在
+// `drv.(driver.Writer)` / `drv.(driver.Streamer)` / `drv.(driver.Actioner)`
+// 上断言失败，表现为"能力检查通过、下发却报不支持"或"流从未建立"。
 //
 // 其余（类型表、TypeMap、scope）都是查询时现算的，换了立刻生效。
 // 注意这是 registrationSig 的**真子集**：只改类型表不会走到这里。
@@ -186,10 +192,11 @@ func (m *Manager) spawnAndDescribe(path, expectSHA string) (*pluginProcess, driv
 // 所有既有驱动的 stale() 一起翻真、IsConnected() 返回 false，采集引擎既有的
 // 1s→60s 重连退避把设备接到新进程上 —— 其它协议与内置驱动完全不受影响。
 //
-// 只有「协议名集合」「SerialExclusive」或「Writable」变化时才需要重建采集
-// 任务：前者决定哪些设备能建出驱动，后两者是建任务时固化的驱动实例形态
-// （锁粒度、是否实现 driver.Writer）。其余变化（类型表、TypeMap、scope）
-// 都是查询时现算的，无需中断采集。
+// 只有「协议名集合」或协议能力（SerialExclusive / Writable / Streaming /
+// Actions / SerialProxy）变化时才需要重建采集任务：前者决定哪些设备能建出
+// 驱动，后者是建任务时固化的驱动实例形态（锁粒度、是否实现
+// driver.Writer / driver.Streamer / driver.Actioner、是否支持串口代理）。
+// 其余变化（类型表、TypeMap、scope）都是查询时现算的，无需中断采集。
 func (m *Manager) upgrade(lp *loadedPlugin, fp fileFingerprint) error {
 	base := filepath.Base(lp.path)
 
@@ -227,7 +234,7 @@ func (m *Manager) upgrade(lp *loadedPlugin, fp fileFingerprint) error {
 
 	oldSig, newSig := registrationSigOf(oldMeta), registrationSigOf(newMeta)
 	if !oldSig.equal(newSig) {
-		logger.Warn("pluginhost: 插件 %s 的注册面已变化（scope / 协议 / 序列独占 / 可写能力 / 推送能力 / 类型 / 类型映射），将重注册驱动；"+
+		logger.Warn("pluginhost: 插件 %s 的注册面已变化（scope / 协议 / 序列独占 / 可写能力 / 推送能力 / 动作能力 / 串口代理 / 类型 / 类型映射），将重注册驱动；"+
 			"引用被移除协议名的设备会被跳过", base)
 
 		m.unregister(lp)

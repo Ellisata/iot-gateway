@@ -98,6 +98,9 @@ type activeTask struct {
 
 	mu        sync.Mutex
 	lastState string
+	// cancelRequested 网关已经发过取消请求。终态到达时据此把设备侧
+	// CANCELED 映射成任务 CANCELLED；机器人自己取消或执行失败仍按 FAILED。
+	cancelRequested bool
 }
 
 // terminal 动作任务的终态映射。
@@ -227,20 +230,55 @@ func (e *Engine) Stop() {
 	e.pollWG.Wait()
 }
 
-// reconcileOnStart 把上一进程遗留的 RUNNING 任务判为失败。
+// reconcileOnStart 处理上一进程遗留的 RUNNING 任务。
+//
+// 动作任务已经拿到 goalId 时**继续跟踪**而不是直接判失败：插件进程可能
+// 没重启，设备侧作业仍在执行。恢复后的任务由正常轮询/超时巡检接管；设备
+// 侧已经结束的会在下一轮查询里落终态，查不到的最终由 deadline 兜底。
+// 点位任务没有可查询的远端句柄，仍按原策略判失败。
 func (e *Engine) reconcileOnStart() {
-	var rows []po.RobotTask
+	var rows []po.RobotTaskRun
 	if err := e.db.Where("status = ?", po.RobotTaskRunning).Find(&rows).Error; err != nil {
 		logger.Error("taskengine: 读取遗留 RUNNING 任务失败: %v", err)
 		return
 	}
 	for i := range rows {
-		e.finish(&rows[i], po.RobotTaskFailed, "网关重启，执行中的任务状态丢失", "")
+		task := &rows[i]
+		if strings.TrimSpace(task.ActionName) != "" && strings.TrimSpace(task.GoalID) != "" {
+			e.restoreActionTask(task)
+			continue
+		}
+		e.finish(task, po.RobotTaskFailed, "网关重启，执行中的任务状态丢失", "")
 	}
 }
 
+// restoreActionTask 把遗留的动作任务重新挂回状态轮询。
+func (e *Engine) restoreActionTask(task *po.RobotTaskRun) {
+	last := strings.ToUpper(strings.TrimSpace(task.LastState))
+	if last == "" {
+		last = driver.ActionStateAccepted
+	}
+	at := &activeTask{
+		taskID:          task.ID,
+		deviceID:        task.TargetDeviceID,
+		startedAtMS:     task.StartedAtMS,
+		actionName:      task.ActionName,
+		goalID:          task.GoalID,
+		lastState:       last,
+		cancelRequested: last == driver.ActionStateCanceling || strings.Contains(task.Message, "取消请求"),
+	}
+	key := goalKey(task.TargetDeviceID, task.ActionName, task.GoalID)
+	e.mu.Lock()
+	e.byGoal[key] = at
+	e.byTask[task.ID] = at
+	e.mu.Unlock()
+
+	e.addEvent(task.ID, po.RobotTaskRunning, po.RobotTaskRunning, last,
+		"网关重启，按遗留 goalId 恢复跟踪")
+}
+
 // Submit 落库并排队下发。返回前任务已持久化。
-func (e *Engine) Submit(ctx context.Context, task *po.RobotTask) error {
+func (e *Engine) Submit(ctx context.Context, task *po.RobotTaskRun) error {
 	now := time.Now().Format(dbTimeLayout)
 	task.CreatedAt = now
 	task.UpdatedAt = now
@@ -282,7 +320,7 @@ func (e *Engine) dispatchOne(taskID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 
-	var task po.RobotTask
+	var task po.RobotTaskRun
 	if err := e.db.WithContext(ctx).Where("id = ?", taskID).First(&task).Error; err != nil {
 		return
 	}
@@ -312,7 +350,7 @@ func (e *Engine) dispatchOne(taskID string) {
 		deadline = nowMS + int64(task.TimeoutMS)
 	}
 	// 条件更新：并发取消/重复投递时只有一个 worker 能把 PENDING 推进到 RUNNING。
-	res := e.db.WithContext(ctx).Model(&po.RobotTask{}).
+	res := e.db.WithContext(ctx).Model(&po.RobotTaskRun{}).
 		Where("id = ? AND status = ?", task.ID, po.RobotTaskPending).
 		Updates(map[string]any{
 			"status":         po.RobotTaskRunning,
@@ -375,7 +413,7 @@ func (e *Engine) dispatchOne(taskID string) {
 // 从下发时刻开始计时，且并发取消只有一个调用方能生效。区别是动作被接受后
 // 还要把 goalId 写回任务行；若写回时任务已经被取消/超时，立刻取消刚接受的
 // goal，避免机器人继续执行一个网关已认定结束的作业。
-func (e *Engine) dispatchActionGoal(task *po.RobotTask, startedAtMS int64) {
+func (e *Engine) dispatchActionGoal(task *po.RobotTaskRun, startedAtMS int64) {
 	disp := e.getActionDispatcher()
 	if disp == nil {
 		e.finish(task, po.RobotTaskFailed, "任务引擎未绑定动作下发器", "")
@@ -391,7 +429,14 @@ func (e *Engine) dispatchActionGoal(task *po.RobotTask, startedAtMS int64) {
 		RequestID: "robotTask:" + task.ID,
 	}, "robot_task", task.Operator)
 	if err != nil {
-		e.finish(task, po.RobotTaskFailed, "动作下发失败: "+err.Error(), "")
+		if strings.TrimSpace(handle.GoalID) == "" {
+			e.finish(task, po.RobotTaskFailed, "动作下发失败: "+err.Error(), "")
+			return
+		}
+		// 链路失败但驱动已拿到 goalId：提交是否到达设备未知。不能判失败
+		// （机器人可能已经在执行），转为按 goalId 跟踪；若一直查不到确定
+		// 状态，由超时巡检兜底。
+		e.trackUncertainAction(disp, task, startedAtMS, handle.GoalID, err)
 		return
 	}
 	if !handle.Accepted {
@@ -407,7 +452,7 @@ func (e *Engine) dispatchActionGoal(task *po.RobotTask, startedAtMS int64) {
 		return
 	}
 
-	res := e.db.Model(&po.RobotTask{}).
+	res := e.db.Model(&po.RobotTaskRun{}).
 		Where("id = ? AND status = ?", task.ID, po.RobotTaskRunning).
 		Updates(map[string]any{
 			"goal_id":    handle.GoalID,
@@ -429,8 +474,40 @@ func (e *Engine) dispatchActionGoal(task *po.RobotTask, startedAtMS int64) {
 	e.activateAction(task, startedAtMS, handle.GoalID)
 }
 
+// trackUncertainAction 在 SendAction 返回链路错误、但驱动已生成 goalId 时
+// 继续按 goalId 跟踪。
+//
+// 此时"提交是否到达设备"未知：直接判 FAILED 会让一个可能正在执行的作业
+// 脱离跟踪。任务保持 RUNNING，状态查询/超时/取消都按正常路径走。
+func (e *Engine) trackUncertainAction(disp ActionDispatcher, task *po.RobotTaskRun, startedAtMS int64, goalID string, cause error) {
+	msg := "动作下发结果未知: " + cause.Error()
+	res := e.db.Model(&po.RobotTaskRun{}).
+		Where("id = ? AND status = ?", task.ID, po.RobotTaskRunning).
+		Updates(map[string]any{
+			"goal_id":    goalID,
+			"last_state": driver.ActionStateUnknown,
+			"message":    msg,
+			"updated_at": time.Now().Format(dbTimeLayout),
+		})
+	if res.Error != nil {
+		logger.Error("taskengine: 记录任务 %s 的未知 goalId 失败: %v", task.ID, res.Error)
+		// 内存里仍然跟踪，至少本次进程内还能查到状态。
+		task.GoalID = goalID
+		e.activateAction(task, startedAtMS, goalID)
+		return
+	}
+	if res.RowsAffected == 0 {
+		// 提交期间任务被取消或超时：goal 可能已经在设备上，必须尽力收回。
+		e.cancelOrphanGoal(disp, task, goalID)
+		return
+	}
+	task.GoalID = goalID
+	e.activateAction(task, startedAtMS, goalID)
+	e.addEvent(task.ID, po.RobotTaskRunning, po.RobotTaskRunning, driver.ActionStateUnknown, msg)
+}
+
 // cancelOrphanGoal 取消一个"已被设备接受、但网关不再跟踪"的 goal。
-func (e *Engine) cancelOrphanGoal(disp ActionDispatcher, task *po.RobotTask, goalID string) {
+func (e *Engine) cancelOrphanGoal(disp ActionDispatcher, task *po.RobotTaskRun, goalID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), actionOpTimeout)
 	defer cancel()
 	if err := disp.CancelAction(ctx, task.TargetDeviceID, driver.ActionRef{
@@ -440,7 +517,7 @@ func (e *Engine) cancelOrphanGoal(disp ActionDispatcher, task *po.RobotTask, goa
 	}
 }
 
-func (e *Engine) activate(task *po.RobotTask, startedAtMS int64) {
+func (e *Engine) activate(task *po.RobotTaskRun, startedAtMS int64) {
 	at := &activeTask{taskID: task.ID, deviceID: task.TargetDeviceID, startedAtMS: startedAtMS}
 	key := activeKey(task.TargetDeviceID, task.StatusAddressID)
 	e.mu.Lock()
@@ -450,7 +527,7 @@ func (e *Engine) activate(task *po.RobotTask, startedAtMS int64) {
 }
 
 // activateAction 登记一条动作任务，供状态轮询定位。
-func (e *Engine) activateAction(task *po.RobotTask, startedAtMS int64, goalID string) {
+func (e *Engine) activateAction(task *po.RobotTaskRun, startedAtMS int64, goalID string) {
 	at := &activeTask{
 		taskID:      task.ID,
 		deviceID:    task.TargetDeviceID,
@@ -565,7 +642,7 @@ func (e *Engine) evaluate(ev evalEvent) {
 		e.finishByID(ev.taskID, po.RobotTaskTimeout, "机器人报告执行超时", state)
 	default:
 		// ACCEPTED / EXECUTING / CANCELING：只更新最近状态，供排障查看。
-		e.db.Model(&po.RobotTask{}).
+		e.db.Model(&po.RobotTaskRun{}).
 			Where("id = ? AND status = ?", ev.taskID, po.RobotTaskRunning).
 			Updates(map[string]any{
 				"last_state": state,
@@ -636,8 +713,23 @@ func (e *Engine) applyActionStatus(at *activeTask, st driver.ActionStatus) {
 
 	at.mu.Lock()
 	changed := state != at.lastState
+	cancelRequested := at.cancelRequested
 	at.lastState = state
 	at.mu.Unlock()
+
+	status, msg := actionTerminalState(state)
+	if status == po.RobotTaskFailed && state == driver.ActionStateCanceled && cancelRequested {
+		// 取消请求是我们发的，机器人回 CANCELED 是预期结果，不是执行失败。
+		status = po.RobotTaskCancelled
+	}
+	if status != "" && st.Message != "" {
+		msg = st.Message
+	}
+	// 终态已到但驱动还在异步取结果：先记录状态，任务保持 RUNNING，
+	// 下一轮拿到 ResultJSON（或驱动报告取结果失败）后再落终态。
+	if !changed && st.FeedbackJSON == "" && st.ResultJSON == "" && (status == "" || st.ResultPending) {
+		return
+	}
 
 	updates := map[string]any{
 		"last_state": state,
@@ -649,25 +741,18 @@ func (e *Engine) applyActionStatus(at *activeTask, st driver.ActionStatus) {
 	if st.ResultJSON != "" {
 		updates["result_json"] = st.ResultJSON
 	}
-	if !changed && st.FeedbackJSON == "" && st.ResultJSON == "" {
-		return
-	}
-	e.db.Model(&po.RobotTask{}).
+	e.db.Model(&po.RobotTaskRun{}).
 		Where("id = ? AND status = ?", at.taskID, po.RobotTaskRunning).
 		Updates(updates)
 
-	status, msg := actionTerminalState(state)
-	if status == "" {
+	if status == "" || st.ResultPending {
 		return
-	}
-	if st.Message != "" {
-		msg = st.Message
 	}
 	e.finishByID(at.taskID, status, msg, state)
 }
 
 func (e *Engine) finishByID(taskID, status, message, state string) {
-	var task po.RobotTask
+	var task po.RobotTaskRun
 	if err := e.db.Where("id = ?", taskID).First(&task).Error; err != nil {
 		return
 	}
@@ -676,7 +761,7 @@ func (e *Engine) finishByID(taskID, status, message, state string) {
 }
 
 // finish 把任务从 RUNNING 推进到终态。条件更新保证只有一个调用方生效。
-func (e *Engine) finish(task *po.RobotTask, status, message, stateValue string) {
+func (e *Engine) finish(task *po.RobotTaskRun, status, message, stateValue string) {
 	nowMS := time.Now().UnixMilli()
 	updates := map[string]any{
 		"status":         status,
@@ -688,7 +773,7 @@ func (e *Engine) finish(task *po.RobotTask, status, message, stateValue string) 
 	if stateValue != "" {
 		updates["last_state"] = stateValue
 	}
-	res := e.db.Model(&po.RobotTask{}).
+	res := e.db.Model(&po.RobotTaskRun{}).
 		Where("id = ? AND status IN ?", task.ID, []string{po.RobotTaskPending, po.RobotTaskRunning}).
 		Updates(updates)
 	if res.Error != nil {
@@ -704,7 +789,7 @@ func (e *Engine) finish(task *po.RobotTask, status, message, stateValue string) 
 // Cancel 取消任务。PENDING 直接本地取消；RUNNING 需要取消点位，先下发取消
 // 命令再落终态。终态任务返回 ErrTaskNotActive。
 func (e *Engine) Cancel(ctx context.Context, taskID, operator string) error {
-	var task po.RobotTask
+	var task po.RobotTaskRun
 	if err := e.db.WithContext(ctx).Where("id = ?", taskID).First(&task).Error; err != nil {
 		return ErrTaskNotActive
 	}
@@ -738,6 +823,14 @@ func (e *Engine) Cancel(ctx context.Context, taskID, operator string) error {
 		e.deactivate(task.ID)
 		e.finish(&task, po.RobotTaskCancelled, "已向机器人下发取消命令", "CANCELING")
 		return nil
+	case po.RobotTaskTimeout:
+		// 网关超时不代表设备侧作业已结束（超时巡检刻意不自动取消）。
+		// 允许操作员对动作任务补发取消，否则机器人可能一直执行一个
+		// 网关已认定结束的作业。
+		if task.ActionName != "" {
+			return e.cancelTimedOutActionTask(ctx, &task, operator)
+		}
+		return ErrTaskNotActive
 	default:
 		return ErrTaskNotActive
 	}
@@ -747,7 +840,7 @@ func (e *Engine) Cancel(ctx context.Context, taskID, operator string) error {
 //
 // goalId 已写回时向设备发取消请求；还在提交窗口内（goalId 为空）直接本地
 // 结束，dispatchActionGoal 发现任务行已不是 RUNNING 后会取消刚接受的 goal。
-func (e *Engine) cancelActionTask(ctx context.Context, task *po.RobotTask, operator string) error {
+func (e *Engine) cancelActionTask(ctx context.Context, task *po.RobotTaskRun, operator string) error {
 	disp := e.getActionDispatcher()
 	if disp == nil {
 		return errors.New("任务引擎未绑定动作下发器")
@@ -765,8 +858,78 @@ func (e *Engine) cancelActionTask(ctx context.Context, task *po.RobotTask, opera
 	}, "robot_task", operator); err != nil {
 		return err
 	}
-	e.deactivate(task.ID)
-	e.finish(task, po.RobotTaskCancelled, "已向机器人下发取消命令", driver.ActionStateCanceling)
+
+	// 取消是请求而不是保证：保持 RUNNING 并继续轮询，等设备给出终态。
+	// 机器人可能忽略取消并最终 SUCCEEDED，也可能回 CANCELED/ABORTED。
+	if at := e.lookupActiveTask(task.ID); at != nil {
+		at.mu.Lock()
+		at.cancelRequested = true
+		at.lastState = driver.ActionStateCanceling
+		at.mu.Unlock()
+	}
+	msg := "已向机器人下发取消请求，等待设备确认"
+	res := e.db.Model(&po.RobotTaskRun{}).
+		Where("id = ? AND status = ?", task.ID, po.RobotTaskRunning).
+		Updates(map[string]any{
+			"last_state": driver.ActionStateCanceling,
+			"message":    msg,
+			"updated_at": time.Now().Format(dbTimeLayout),
+		})
+	if res.Error != nil {
+		// 取消请求已经发到设备，不能谎报失败；内存里仍在跟踪，下一轮
+		// 状态查询会继续推进。
+		logger.Error("taskengine: 记录任务 %s 的取消请求失败: %v", task.ID, res.Error)
+		return nil
+	}
+	if res.RowsAffected > 0 {
+		e.addEvent(task.ID, po.RobotTaskRunning, po.RobotTaskRunning, driver.ActionStateCanceling, msg)
+	}
+	return nil
+}
+
+// lookupActiveTask 取一条任务的内存跟踪项。
+func (e *Engine) lookupActiveTask(taskID string) *activeTask {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.byTask[taskID]
+}
+
+// cancelTimedOutActionTask 对已经超时的动作任务补发取消。
+//
+// 任务状态保持 TIMEOUT（历史事实不改写），只记录"已请求取消"；设备是否
+// 真正停下由操作员通过设备侧状态确认。没有 goalId 的任务无从取消。
+func (e *Engine) cancelTimedOutActionTask(ctx context.Context, task *po.RobotTaskRun, operator string) error {
+	goalID := strings.TrimSpace(task.GoalID)
+	if goalID == "" {
+		return errors.New("该任务没有可取消的 goalId")
+	}
+	disp := e.getActionDispatcher()
+	if disp == nil {
+		return errors.New("任务引擎未绑定动作下发器")
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, actionOpTimeout)
+	defer cancel()
+	if err := disp.CancelAction(callCtx, task.TargetDeviceID, driver.ActionRef{
+		Name: task.ActionName, GoalID: goalID,
+	}, "robot_task", operator); err != nil {
+		return err
+	}
+
+	msg := "超时后已向机器人补发取消请求，以设备后续反馈为准"
+	res := e.db.Model(&po.RobotTaskRun{}).
+		Where("id = ? AND status = ?", task.ID, po.RobotTaskTimeout).
+		Updates(map[string]any{
+			"last_state": driver.ActionStateCanceling,
+			"message":    msg,
+			"updated_at": time.Now().Format(dbTimeLayout),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected > 0 {
+		e.addEvent(task.ID, po.RobotTaskTimeout, po.RobotTaskTimeout, driver.ActionStateCanceling, msg)
+	}
 	return nil
 }
 
@@ -799,7 +962,7 @@ func (e *Engine) sweepLoop() {
 }
 
 func (e *Engine) scanPending() {
-	var rows []po.RobotTask
+	var rows []po.RobotTaskRun
 	if err := e.db.Select("id").Where("status = ?", po.RobotTaskPending).
 		Order("created_at ASC").Limit(100).Find(&rows).Error; err != nil {
 		logger.Error("taskengine: 扫描 PENDING 任务失败: %v", err)
@@ -811,7 +974,7 @@ func (e *Engine) scanPending() {
 }
 
 func (e *Engine) sweepTimeouts(now time.Time) {
-	var rows []po.RobotTask
+	var rows []po.RobotTaskRun
 	if err := e.db.Where("status = ? AND deadline_at_ms > 0 AND deadline_at_ms <= ?",
 		po.RobotTaskRunning, now.UnixMilli()).Limit(100).Find(&rows).Error; err != nil {
 		logger.Error("taskengine: 扫描超时任务失败: %v", err)
@@ -830,7 +993,7 @@ func (e *Engine) sweepTimeouts(now time.Time) {
 // addEvent 记录一次状态迁移。事件写入失败不影响任务状态。
 func (e *Engine) addEvent(taskID, from, to, stateValue, message string) {
 	ev := &po.RobotTaskEvent{
-		TaskID:     taskID,
+		RunID:      taskID,
 		FromStatus: from,
 		ToStatus:   to,
 		StateValue: stateValue,

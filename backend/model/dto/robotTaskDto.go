@@ -11,7 +11,7 @@ type RobotTaskItemDTO struct {
 	Value           string `json:"value"`
 }
 
-// CreateRobotTaskDTO 创建机器人任务。
+// RobotTaskDefDTO 任务定义的创建/更新字段。
 //
 // targetDeviceId 与 targetDeviceCode 二选一，两种执行模式二选一：
 //
@@ -19,8 +19,8 @@ type RobotTaskItemDTO struct {
 //     使用驱动配置的目标模板。statusAddressId 与 items 均不需要。
 //   - 点位模式：actionName 为空。statusAddressId 必须是目标设备上可读的状态
 //     点位（ROS 2 行动作为 action:/名称#_state），items 至少一项。
-type CreateRobotTaskDTO struct {
-	TaskType         string `json:"taskType" binding:"required,max=64"`
+type RobotTaskDefDTO struct {
+	TaskName         string `json:"taskName" binding:"required,max=64"`
 	TargetDeviceID   string `json:"targetDeviceId"`
 	TargetDeviceCode string `json:"targetDeviceCode"`
 	SourceDeviceID   string `json:"sourceDeviceId"`
@@ -38,28 +38,72 @@ type CreateRobotTaskDTO struct {
 	Items []RobotTaskItemDTO `json:"items" binding:"max=50,dive"`
 }
 
-// PageRobotTaskDTO 任务分页。
-type PageRobotTaskDTO struct {
+// UpdateRobotTaskDefDTO 更新任务定义（整对象覆盖）。
+type UpdateRobotTaskDefDTO struct {
+	ID string `json:"id" binding:"required"`
+	RobotTaskDefDTO
+}
+
+// PageRobotTaskDefDTO 任务定义分页。
+type PageRobotTaskDefDTO struct {
+	Page           int    `form:"page" binding:"required,min=1"`
+	Size           int    `form:"size" binding:"required,min=1,max=100"`
+	TaskName       string `form:"taskName"`
+	TargetDeviceID string `form:"targetDeviceId"`
+}
+
+// ExecuteRobotTaskRunDTO 执行任务。
+//
+// taskDefId 非空时按任务定义执行（其余字段忽略）；为空时使用内联字段创建
+// 一次执行记录（不创建任务定义，taskName 必填但不要求唯一）。
+type ExecuteRobotTaskRunDTO struct {
+	TaskDefID string `json:"taskDefId"`
+
+	TaskName         string `json:"taskName"`
+	TargetDeviceID   string `json:"targetDeviceId"`
+	TargetDeviceCode string `json:"targetDeviceCode"`
+	SourceDeviceID   string `json:"sourceDeviceId"`
+	ActionName       string `json:"actionName"`
+	Goal             json.RawMessage `json:"goal"`
+	StatusAddressID  string `json:"statusAddressId"`
+	CancelAddressID  string `json:"cancelAddressId"`
+	TimeoutMS        int    `json:"timeoutMs"`
+	Items            []RobotTaskItemDTO `json:"items" binding:"max=50,dive"`
+}
+
+// PageRobotTaskRunDTO 执行记录分页。
+type PageRobotTaskRunDTO struct {
 	Page             int    `form:"page" binding:"required,min=1"`
 	Size             int    `form:"size" binding:"required,min=1,max=100"`
 	Status           string `form:"status"`
-	TaskType         string `form:"taskType"`
+	TaskName         string `form:"taskName"`
+	TaskDefID        string `form:"taskDefId"`
 	TargetDeviceID   string `form:"targetDeviceId"`
 	TargetDeviceCode string `form:"targetDeviceCode"`
 }
 
-// GetRobotTaskDTO 查询单个任务 / 事件列表。
+// GetRobotTaskDTO 查询任务定义 / 执行记录。
 type GetRobotTaskDTO struct {
 	ID string `form:"id" binding:"required"`
 }
 
-// ListRobotTaskEventDTO 事件列表。
-type ListRobotTaskEventDTO struct {
-	TaskID string `form:"taskId" binding:"required"`
-	Limit  int    `form:"limit"`
+// DeleteRobotTaskDefDTO 删除任务定义。
+type DeleteRobotTaskDefDTO struct {
+	ID string `json:"id" binding:"required"`
 }
 
-// CancelRobotTaskDTO 取消任务。
+// ReExecuteRobotTaskRunDTO 按执行记录快照重新执行。
+type ReExecuteRobotTaskRunDTO struct {
+	ID string `json:"id" binding:"required"`
+}
+
+// ListRobotTaskEventDTO 执行事件列表。
+type ListRobotTaskEventDTO struct {
+	RunID string `form:"runId" binding:"required"`
+	Limit int    `form:"limit"`
+}
+
+// CancelRobotTaskDTO 取消执行。
 type CancelRobotTaskDTO struct {
 	ID string `json:"id" binding:"required"`
 }

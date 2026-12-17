@@ -1933,7 +1933,8 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 
 ### 4.24 机器人任务编排
 
-把"给机器人下发命令并跟踪完成"封装为一个任务资源。网关只做上层编排，不计算轨迹。
+机器人任务分为两层：**任务定义**（可复用的配置，名称全局唯一、可编辑）与
+**执行记录**（每次执行对定义参数做快照并跟踪状态）。网关只做上层编排，不计算轨迹。
 两种执行模式二选一：
 
 - **动作模式**（推荐）：`actionName` 非空。任务直接提交驱动声明的长任务接口
@@ -1943,17 +1944,23 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 
 | 方法 | 路径 | 说明 |
 | ---- | ---- | ---- |
-| POST | `/openApi/robotTask/create` | 创建并异步下发任务（写接口） |
-| GET | `/openApi/robotTask/page` | 任务分页（`page`/`size` 必填，`status`/`taskType`/`targetDeviceId`/`targetDeviceCode` 可选） |
-| GET | `/openApi/robotTask/get?id=` | 任务详情 |
-| GET | `/openApi/robotTask/events?taskId=` | 状态迁移事件（可选 `limit`，默认 100，最大 500） |
-| POST | `/openApi/robotTask/cancel` | 取消任务（`{"id":"..."}`） |
+| POST | `/openApi/robotTaskDef/create` | 创建任务定义 |
+| POST | `/openApi/robotTaskDef/update` | 更新任务定义（整对象覆盖，`id` 必填） |
+| POST | `/openApi/robotTaskDef/delete` | 删除任务定义（`{"id":"..."}`，历史执行记录保留） |
+| GET | `/openApi/robotTaskDef/page` | 任务定义分页（`page`/`size` 必填，`taskName`/`targetDeviceId` 可选） |
+| GET | `/openApi/robotTaskDef/get?id=` | 任务定义详情 |
+| POST | `/openApi/robotTaskRun/execute` | 执行任务：按 `taskDefId` 或内联参数创建一条执行记录并异步下发（写接口） |
+| POST | `/openApi/robotTaskRun/reExecute` | 按执行记录快照重新执行（`{"id":"<runId>"}`） |
+| GET | `/openApi/robotTaskRun/page` | 执行记录分页（`page`/`size` 必填，`status`/`taskName`/`taskDefId`/`targetDeviceId`/`targetDeviceCode` 可选） |
+| GET | `/openApi/robotTaskRun/get?id=` | 执行记录详情 |
+| GET | `/openApi/robotTaskRun/events?runId=` | 状态迁移事件（可选 `limit`，默认 100，最大 500） |
+| POST | `/openApi/robotTaskRun/cancel` | 取消执行（`{"id":"<runId>"}`） |
 
-动作模式创建请求（ROS 2 例）：
+任务定义创建/更新请求（动作模式为例）：
 
 ```json
 {
-  "taskType": "pick_place",
+  "taskName": "1 号工位取料",
   "targetDeviceCode": "ROBOT_1",
   "sourceDeviceId": "CNC_001",
   "actionName": "/pick_place",
@@ -1962,14 +1969,11 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 }
 ```
 
-`goal` 留空（或 `{}`）时使用驱动配置的目标模板。驱动接受了 goal 但拒绝执行时，
-任务以 `FAILED` 结束，`message` 给出设备侧原因。
-
-点位模式创建请求：
+`goal` 留空（或 `{}`）时使用驱动配置的目标模板。点位模式示例：
 
 ```json
 {
-  "taskType": "cnc_unloading",
+  "taskName": "CNC 卸料",
   "targetDeviceCode": "ROBOT_1",
   "sourceDeviceId": "CNC_001",
   "statusAddressId": "addr-state",
@@ -1979,33 +1983,57 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 }
 ```
 
+按定义执行（`POST /openApi/robotTaskRun/execute`）：
+
+```json
+{"taskDefId": "0190f0c6-..."}
+```
+
+也支持旧式一步创建并执行：请求体直接放上面的内联字段（`taskName` 必填），
+此时**不创建任务定义**，只生成一条执行记录（`taskDefId` 为空，执行记录里的
+`taskName` 只是标签、不要求唯一）。`taskDefId` 非空时忽略其余字段。
+
 | 字段 | 说明 |
 | ---- | ---- |
-| `taskType` | 业务任务类型（≤64），仅用于筛选与展示 |
+| `taskName` | 任务名称（≤64）。任务定义上**全局唯一**；内联执行时必填但不查重。执行记录保存触发时的名称快照 |
 | `targetDeviceId` / `targetDeviceCode` | 二选一，目标机器人设备 |
 | `sourceDeviceId` | 可选，触发任务的来源设备（如 CNC） |
 | `actionName` | 动作模式必填。驱动配置里的动作名；必须是该动作名**完全一致**的字符串 |
 | `goal` | 动作模式可选。goal 消息 JSON 对象；留空用驱动模板 |
-| `statusAddressId` | 点位模式**必填**，目标设备上可读的状态点位。ROS 2 行为 `action:/名称#_state`；动作模式可选（仅用于展示/双保险） |
-| `items` | 点位模式 1–50 个下发点位，必须 `rw_permission` 含 `W`；动作模式必须为空 |
-| `cancelAddressId` | 点位模式可选，取消点位；为空时执行中的任务不允许取消。动作模式不需要（取消走 `driver.Actioner`） |
+| `statusAddressId` | 点位模式**必填**，目标设备上可读的状态点位。点位 ID 或目标设备上的点位名称均可（名称如 `action:/名称#_state`），保存时归一成点位 ID；动作模式可选（仅用于展示/双保险） |
+| `items` | 点位模式 1–50 个下发点位，必须 `rw_permission` 含 `W`；`deviceAddressId` 同样支持点位 ID 或点位名称；动作模式必须为空 |
+| `cancelAddressId` | 点位模式可选，取消点位（ID 或点位名称）；为空时执行中的任务不允许取消。动作模式不需要（取消走 `driver.Actioner`） |
 | `timeoutMs` | 从下发成功起算的时限，0 表示默认 60000（允许 1000–86400000） |
 
-任务状态：`PENDING`（排队）→ `RUNNING`（已下发，等待终态）→
+**定义与执行记录的关系**：执行记录在触发时对定义参数（设备、动作/goal、点位、
+超时、名称）做快照；之后编辑或删除定义都不影响历史记录。执行时按**当前**设备
+状态/点位权限/协议能力重新校验，失败按对应错误码返回。`reExecute` 按记录里的
+快照重放（定义已编辑或删除也能重放），同样按当前配置重新校验。
+
+执行记录状态：`PENDING`（排队）→ `RUNNING`（已下发，等待终态）→
 `SUCCEEDED` / `FAILED` / `TIMEOUT` / `CANCELLED`。
 
-终态映射（两种模式一致）：`SUCCEEDED`→成功；`ABORTED`/`CANCELED`→失败；
-`TIMEOUT`→超时；`ACCEPTED`/`EXECUTING`/`CANCELING`→继续等待。
+终态映射（两种模式一致）：`SUCCEEDED`→成功；`ABORTED`→失败；`CANCELED`→失败，
+但如果取消请求是网关发出的，则映射为 `CANCELLED`；`TIMEOUT`→超时；
+`ACCEPTED`/`EXECUTING`/`CANCELING`→继续等待。
+
+取消是**请求而不是保证**：动作模式的 `robotTaskRun/cancel` 成功返回只表示取消请求
+已送达驱动，执行仍保持 `RUNNING`、`lastState=CANCELING`，直到机器人给出终态。
+机器人可能忽略取消并最终 `SUCCEEDED`，也可能回 `CANCELED`/`ABORTED`。任务超时后
+仍可再次调用取消，按保存的 `goalId` 补发请求（任务状态保持 `TIMEOUT`）。
 
 注意：
 
-- **创建成功不等于机器人执行完成**，只看 `status` 字段；动作模式与点位模式一样受
-  `control.enabled` 约束，动作模式还要求协议声明 `Actions`；
-- 同一目标设备最多一条 `PENDING`/`RUNNING` 任务，重复创建返回 `43003`；
-- 下发依赖采集引擎的活会话，设备离线时任务会以 `FAILED` 结束（错误信息来自控制服务）；
-- **动作模式**下，`goalId` 由驱动返回并写入任务详情；网关每 2 秒查询一次状态，
-  反馈与结果分别写入 `lastFeedbackJson` / `resultJson`。网关重启会把遗留
-  `RUNNING` 任务判 `FAILED`（goal 句柄随旧链路丢失），不会自动重放；
+- **执行成功不等于机器人执行完成**，只看执行记录的 `status` 字段；动作模式与
+  点位模式一样受 `control.enabled` 约束，动作模式还要求协议声明 `Actions`；
+- 同一目标设备最多一条 `PENDING`/`RUNNING` 执行记录（跨所有定义与内联执行），
+  重复执行返回 `43003`；
+- 下发依赖采集引擎的活会话，设备离线时执行会以 `FAILED` 结束（错误信息来自控制服务）；
+- **动作模式**下，`goalId` 由驱动返回并写入执行记录详情；网关每 2 秒查询一次状态，
+  反馈与结果分别写入 `lastFeedbackJson` / `resultJson`。终态已到但驱动还在异步
+  取结果时（`resultPending=true`），执行会继续等待结果再落终态。网关重启后，
+  带 `goalId` 的动作执行会恢复轮询（不会自动重放）；插件进程也重启导致 goal
+  丢失时，状态查询返回 `UNKNOWN`，最终由 `timeoutMs` 兜底；
 - **点位模式**下，状态点记录必须带源端时间（驱动填 `ReadResult.TimestampMS`，如
   ROS 2 的 Action 状态点），网关据此丢弃"下发之前采集到的旧状态"，不会把上一个
   任务的结果当成本次结果；没有源端时间的状态点无法做这层保护。
@@ -2045,6 +2073,8 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 | `43006` | 200 | 该任务未配置取消点位 | 执行中的任务无法取消；等其结束或在设备侧处理 |
 | `43007` | 200 | 任务不存在或已结束 | 只有 `PENDING`/`RUNNING` 任务可以取消 |
 | `43008` | 200 | 目标设备协议不支持机器人动作 | 协议插件未声明 `Actions`；改用点位模式或更换插件 |
+| `43009` | 200 | 任务名称已存在 | 任务定义名称全局唯一，换一个名称 |
+| `43010` | 200 | 任务定义不存在 | `taskDefId` 不存在或已被删除 |
 | `10001` | 200 | 物模型/属性条目参数校验失败（逐条） | 按 `models[].errorMessage` 修正名称、枚举值、长度或数量上限 |
 | `41001` | 200 | 物模型名称已存在，或批次内 `code` 重复（逐条） | 模型名称全局唯一；换一个名称，或修正批次内重复的 `code` |
 | `41003` | 200 | 批次内属性标识符重复（逐条） | 同一批次内同一模型的 `identifier` 只能出现一次 |
