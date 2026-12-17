@@ -44,6 +44,10 @@ type PointScanSource interface {
 	// DiscoverPoints 让提供该协议的插件扫描 protocolJSON 描述的那台设备。
 	DiscoverPoints(ctx context.Context, protocol, protocolJSON string,
 		options json.RawMessage) (*driver.PointScanResult, error)
+
+	// 表单条目列表查询（deviceTopicListService.go）与点扫挂在同一个管理器上、
+	// 同一个总开关下，因此并进同一份来源接口，服务仍只持有一个 manager 字段。
+	TopicListSource
 }
 
 // PointCapability 返回某个协议的点位扫描能力，供设备地址页决定按钮能不能点。

@@ -1,5 +1,7 @@
-github.com/Ellisata/iot-gateway-sdk v0.7.1 h1:LYzxy+38CZ8NzhSnLz90eWEN0usjqMwuCS1IGnWCep0=
-github.com/Ellisata/iot-gateway-sdk v0.7.1/go.mod h1:2iq2mDm5UCI6/UFWgZYOQPxVsJdqCYG1nUnLc95PMh4=
+github.com/Ellisata/iot-gateway-sdk v0.8.0 h1:gH69p6bZ7D1vQaY9xtbU780GZtMkv2soRnmRBVT54WM=
+github.com/Ellisata/iot-gateway-sdk v0.8.0/go.mod h1:2iq2mDm5UCI6/UFWgZYOQPxVsJdqCYG1nUnLc95PMh4=
+github.com/Ellisata/iot-gateway-sdk v0.9.0 h1:8JqgMknzA8TmFlsQIJOaCLVBn5JoXb9tk5lJxEhadJY=
+github.com/Ellisata/iot-gateway-sdk v0.9.0/go.mod h1:2iq2mDm5UCI6/UFWgZYOQPxVsJdqCYG1nUnLc95PMh4=
 github.com/Ellisata/iot-gateway-sdk/testkit v0.2.0 h1:D56DcKAinBP8PVwFAmzk0EgA82xyKtSrg55XSTlWMSE=
 github.com/Ellisata/iot-gateway-sdk/testkit v0.2.0/go.mod h1:HgzLIBoT5ciCjaWfCcaS6o3jMXG71kGpBmYbyMOoEOk=
 github.com/Ellisata/iot-gateway/tsdb v0.1.0 h1:ebG+iHHKWR2s8tSnBR/dUZHnJWd3e+Fg+48X/rtmdBo=
@@ -69,8 +71,6 @@ github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX
 github.com/google/gofuzz v1.0.0/go.mod h1:dBl0BpW6vV/+mYPU4Po3pmUjxk6FQPldtuIdl/M65Eg=
 github.com/google/pprof v0.0.0-20250317173921-a4b03ec1a45e h1:ijClszYn+mADRFY17kjQEVQ1XRhq2/JR1M3sGqeJoxs=
 github.com/google/pprof v0.0.0-20250317173921-a4b03ec1a45e/go.mod h1:boTsfXsheKC2y+lKOCMpSfarhxDeIzfZG1jqGcPl3cA=
-github.com/google/subcommands v1.2.0 h1:vWQspBTo2nEqTUFita5/KeEWlUL8kQObDFbub/EN9oE=
-github.com/google/subcommands v1.2.0/go.mod h1:ZjhPrFU+Olkh9WazFPsl27BQ4UPiG37m3yTrtFlrHVk=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
 github.com/google/wire v0.7.0 h1:JxUKI6+CVBgCO2WToKy/nQk0sS+amI9z9EjVmdaocj4=

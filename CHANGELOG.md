@@ -8,9 +8,17 @@ each release, followed by English entries.
 
 ## [未发布]
 
+### 新增
+
+- **ROS 2 设备表单「从设备读取 topic 列表」**：设备配置卡新增按钮，按表单当前 rosbridge 地址经插件调用 `/rosapi/topics`，把设备上实际存在的 topic 以 `topic|type` 逐行写入（原文本框非空时先确认，覆盖写入）。后端新增可选驱动能力 `Meta.Protocols[].TopicList` + `listTopics`（SDK v0.9.0，`APIVersion` 仍为 6），路由 `GET /deviceScan/topicCapability`、`POST /deviceScan/listTopics`，复用 `deviceScan.enabled` 总开关与同一点扫预算钳制；错误码新增 `40028` 该协议不支持读取 topic 列表。规范见 `backend/specs/topic-list.md`。
+
 ### 修复
 
 - **设备点位：选定数据类型后物模型属性无法选择**：属性的 `kind` 已改为仅作说明、不参与绑定校验，物模型属性表单也不再采集它（新属性为空串）；前端仍按 `kind` 过滤属性下拉，导致选定数据类型后属性全部被滤掉。现在下拉只按读写权限过滤，切换数据类型也不再清空已选属性。
+
+### Added
+
+- **ROS 2 device form "Read topic list from device"**: the protocol config card gains a button that calls `/rosapi/topics` through the plugin using the form's rosbridge URL and writes each topic present on the device as a `topic|type` line (confirming before overwriting non-empty content). Backend adds the optional driver capability `Meta.Protocols[].TopicList` + `listTopics` (SDK v0.9.0, `APIVersion` stays 6), routes `GET /deviceScan/topicCapability` and `POST /deviceScan/listTopics`, reusing the `deviceScan.enabled` switch and the point-scan budget clamp; new error code `40028` (protocol does not support listing topics). Spec: `backend/specs/topic-list.md`.
 
 ### Fixed
 

@@ -134,6 +134,13 @@ var (
 	// 混用会让用户去错误的地方找原因。
 	DevicePointScanUnsupportedEnum = NewBusinessEnum("40027", "该协议不支持点位扫描", "err.device_point_scan_unsupported")
 
+	// 设备表单「从设备读取 topic 列表」相关错误码。
+	//
+	// 与点扫同理：只新增"该协议不支持读取 topic 列表"这一个，其余复用设备扫描
+	// 那一组（开关关闭 40021、参数/动态失败 40026）—— 它与 40027/40024 的下一步
+	// 动作不同（要去看该协议的 TopicList 声明），单独成码。
+	DeviceTopicListUnsupportedEnum = NewBusinessEnum("40028", "该协议不支持读取 topic 列表", "err.device_topic_list_unsupported")
+
 	// 采集组相关错误码（归属设备域，沿用 4004x 分段）
 	CollectorGroupExistsEnum          = NewBusinessEnum("40041", "采集组名称已存在", "err.collector_group_exists")
 	CollectorGroupNotExistsEnum       = NewBusinessEnum("40042", "采集组不存在", "err.collector_group_not_found")
@@ -178,6 +185,8 @@ var (
 	RobotTaskCancelUnsupportedEnum = NewBusinessEnum("43006", "该任务未配置取消点位，无法取消执行中的任务", "err.robot_task_cancel_unsupported")
 	RobotTaskNotActiveEnum         = NewBusinessEnum("43007", "任务不存在或已结束", "err.robot_task_not_active")
 	RobotTaskActionUnsupportedEnum = NewBusinessEnum("43008", "目标设备协议不支持机器人动作", "err.robot_task_action_unsupported")
+	RobotTaskNameExistsEnum        = NewBusinessEnum("43009", "任务名称已存在", "err.robot_task_name_exists")
+	RobotTaskDefNotExistsEnum      = NewBusinessEnum("43010", "任务定义不存在", "err.robot_task_def_not_found")
 
 	// 物模型相关错误码（归属设备域，沿用 4000x 分段）
 	ThingModelExistsEnum            = NewBusinessEnum("41001", "物模型标识或名称已存在", "err.thing_model_exists")

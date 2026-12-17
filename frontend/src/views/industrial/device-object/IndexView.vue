@@ -415,14 +415,32 @@
               <h3 class="dev-card-title">{{ t('deviceObject.protocolSection') }}</h3>
               <p class="dev-card-desc">{{ t('deviceObject.sectionProtocolDesc') }}</p>
             </div>
-            <el-button
-              v-if="protocolSelected"
-              class="dev-test-btn"
-              :loading="testingConnection"
-              @click="handleTestConnection"
-            >
-              <el-icon class="mr-1"><Connection /></el-icon> {{ t('deviceObject.testConnection') }}
-            </el-button>
+            <div v-if="protocolSelected" class="dev-head-actions">
+              <el-tooltip
+                v-if="topicCapability?.supported"
+                :content="t('deviceObject.topicListDisabled')"
+                :disabled="topicCapability.enabled"
+                placement="top"
+              >
+                <span class="dev-head-action-wrap">
+                  <el-button
+                    class="dev-test-btn"
+                    :loading="readingTopics"
+                    :disabled="!topicCapability.enabled"
+                    @click="handleReadTopicList"
+                  >
+                    <el-icon class="mr-1"><Refresh /></el-icon> {{ t('deviceObject.readTopicList') }}
+                  </el-button>
+                </span>
+              </el-tooltip>
+              <el-button
+                class="dev-test-btn"
+                :loading="testingConnection"
+                @click="handleTestConnection"
+              >
+                <el-icon class="mr-1"><Connection /></el-icon> {{ t('deviceObject.testConnection') }}
+              </el-button>
+            </div>
           </header>
           <div class="dev-card-body">
             <el-form :label-width="protocolFormLabelWidth" label-position="right">
@@ -540,6 +558,7 @@ import {
   IconLayersLinked as LayersLinked,
   IconPencil as EditPen,
   IconPlus as Plus,
+  IconRefresh as Refresh,
   IconSearch as Search,
   IconTrash as Delete,
   IconUpload as Upload,
@@ -556,12 +575,14 @@ import {
   downloadDeviceTemplate,
 } from '@/api/modules/deviceObject'
 import { getProtocolById, getProtocolList } from '@/api/modules/protocol'
+import { getTopicCapability, listTopics } from '@/api/modules/deviceScan'
 import ProtocolSelector from '@/components/ProtocolSelector.vue'
 import ImportResultDialog from '@/components/ImportResultDialog.vue'
 import DevicePointsPanel from '@/views/industrial/device-address/DevicePointsPanel.vue'
 import { useExcelImport } from '@/composables/useExcelImport'
 import { formCreateLocaleName, localizeDynamicFormRules } from '@/i18n/dynamicFormText'
 import { dynamicFormLabelWidthForRules } from '@/i18n/localizedText'
+import { bindDynamicFormSync } from '@/utils/dynamicFormSync'
 import { useI18n } from 'vue-i18n'
 
 const { t, locale } = useI18n()
@@ -1060,6 +1081,7 @@ const dialogVisible = ref(false)
 const isEdit = ref(false)
 const submitting = ref(false)
 const testingConnection = ref(false)
+const readingTopics = ref(false)
 const formRef = ref(null)
 
 // ---------- 表单数据 ----------
@@ -1076,6 +1098,38 @@ const formData = reactive({
 
 // 协议参数区是否渲染：编辑回填与手动选择都只认 protocol 是否有值
 const protocolSelected = computed(() => !!formData.protocol)
+
+// ---------- 「从设备读取 topic 列表」能力 ----------
+// 按钮可见性由**服务端现算**的能力决定（插件声明 Meta.Protocols[].TopicList），
+// 不在前端按协议名硬编码。不支持时隐藏按钮；总开关关闭时按钮置灰并给出原因。
+const topicCapability = ref(null)
+let topicCapabilitySeq = 0
+
+async function fetchTopicCapability(protocol) {
+  const seq = ++topicCapabilitySeq
+  topicCapability.value = null
+  if (!protocol) return
+  try {
+    const res = await getTopicCapability(protocol)
+    if (seq !== topicCapabilitySeq) return
+    topicCapability.value = res ?? { enabled: true, supported: false }
+  } catch {
+    // 能力查询失败按"不支持"渲染：不显示一个点了必错的按钮
+    if (seq === topicCapabilitySeq) topicCapability.value = { enabled: true, supported: false }
+  }
+}
+
+watch(
+  [() => formData.protocol, dialogVisible],
+  ([protocol, visible]) => {
+    if (!visible) {
+      topicCapabilitySeq++
+      topicCapability.value = null
+      return
+    }
+    fetchTopicCapability(protocol)
+  },
+)
 
 // ---------- 表单校验规则 ----------
 const formRules = {
@@ -1111,8 +1165,11 @@ const fcOption = ref({
 
 // 插件声明的 formJson 若带了 options.language（`{{$t.key}}` 形式的文案）按当前语言解析；
 // 写死中文的旧插件表单再由存量词典兜底。
+// 规则必须是响应式的：localizeDynamicFormRules 会复制出普通对象，
+// form-create 的 $f.setValue 只改 rule.value，非响应式规则上不会触发控件重渲染
+// （同步写入表单数据却看不到界面变化，例如常用 topic 快选联动 topics 文本框）。
 const localizedFcRule = computed(() =>
-  localizeDynamicFormRules(fcRule.value, locale.value, fcOption.value.language),
+  reactive(localizeDynamicFormRules(fcRule.value, locale.value, fcOption.value.language)),
 )
 const fcLocale = computed(() => formCreateLocaleName(locale.value))
 // 英文标签比中文长，沿用插件的 125px 会折行；但给固定 230px 又会让短标签的协议
@@ -1226,6 +1283,9 @@ async function handleProtocolChange(protocolId) {
         formData.protocolJson = ''
       }
 
+      // 绑定插件声明的“快捷多选 → 文本字段”联动（如 ROS2 topicsPreset → topics）
+      rules = bindDynamicFormSync(rules, () => fcApi.value)
+
       fcRule.value = rules
 
       // 合并全局选项（兼容 option 和 options 两种字段名）
@@ -1317,13 +1377,87 @@ function handleDialogClose() {
 function collectProtocolConfig() {
   if (!fcApi.value) return null
   const data = fcApi.value.formData() || {}
-  const validFields = new Set(fcRule.value.map(item => item.field).filter(Boolean))
+  // syncTarget / syncTargets 字段是前端联动辅助项（如常用 topic 快选），不属于驱动配置
+  const validFields = new Set(
+    fcRule.value
+      .filter(
+        (item) =>
+          item?.field &&
+          !item.syncTarget &&
+          !(Array.isArray(item.syncTargets) && item.syncTargets.length > 0),
+      )
+      .map((item) => item.field),
+  )
   if (validFields.size === 0) return data
   const cleaned = {}
   Object.keys(data).forEach(key => {
     if (validFields.has(key)) cleaned[key] = data[key]
   })
   return cleaned
+}
+
+// ---------- 从设备读取 topic 列表 ----------
+// 按表单当前连接配置（不要求整表单 validate：topics 恰恰可能还空着）调用插件，
+// 把返回的 topic 逐行写成 topic|type，**覆盖**写入 topics 文本框。文本框非空时
+// 先确认；空结果/失败都不改动表单。
+function topicProtocolLine(topic) {
+  const name = String(topic?.name ?? '').trim()
+  if (!name) return ''
+  const type = String(topic?.type ?? '').trim()
+  return type ? `${name}|${type}` : name
+}
+
+async function handleReadTopicList() {
+  if (!formData.protocol) {
+    ElMessage.warning(t('deviceObject.selectProtocolFirst'))
+    return
+  }
+  const api = fcApi.value
+  if (!api) return
+  const url = String(api.formData()?.url ?? '').trim()
+  if (!url) {
+    ElMessage.warning(t('deviceObject.topicListUrlRequired'))
+    return
+  }
+
+  const protocolName = formData.protocol
+  readingTopics.value = true
+  try {
+    const res = await listTopics({
+      protocolName,
+      protocolJson: collectProtocolConfig() ?? {},
+    })
+    // 请求期间切换了协议：旧协议的列表不能写进新协议的表单
+    if (formData.protocol !== protocolName) return
+    const lines = (Array.isArray(res?.topics) ? res.topics : []).map(topicProtocolLine).filter(Boolean)
+    if (!lines.length) {
+      ElMessage.warning(t('deviceObject.topicListEmpty'))
+      return
+    }
+    const current = String(fcApi.value?.formData()?.topics ?? '').trim()
+    if (current) {
+      try {
+        await ElMessageBox.confirm(
+          t('deviceObject.topicListOverwriteConfirm', { n: lines.length }),
+          t('deviceObject.topicListOverwriteTitle'),
+          {
+            confirmButtonText: t('common.confirm'),
+            cancelButtonText: t('common.cancel'),
+            type: 'warning',
+          },
+        )
+      } catch {
+        return // 用户取消覆盖
+      }
+      if (formData.protocol !== protocolName) return
+    }
+    fcApi.value?.setValue('topics', lines.join('\n'))
+    ElMessage.success(t('deviceObject.topicListLoaded', { n: lines.length }))
+  } catch {
+    // 失败原因由响应拦截器统一提示；文本框保持原样
+  } finally {
+    readingTopics.value = false
+  }
 }
 
 // ---------- 测试连接 ----------
@@ -2196,6 +2330,18 @@ onBeforeUnmount(() => {
   padding: 0 12px;
   font-size: 12.5px;
   border-radius: 9px;
+}
+
+/* 协议卡头部的操作按钮组（从设备读取 topic / 测试连接） */
+.dev-head-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.dev-head-action-wrap {
+  display: inline-flex;
 }
 
 .dev-card-body {

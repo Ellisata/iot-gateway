@@ -182,6 +182,8 @@ pluginhost: 已为插件协议 Acme.PLC.Serial 创建 iot_protocol 行
 | `Description` | 该协议的说明，写入 `iot_protocol.description`；留空回退到 `Meta.Description`。 |
 | `FormJSON` | 该协议的配置表单（form-create schema），原样写入 `iot_protocol.form_json`。形状参考随发行版插件的 `main.go`，例如 [`opcua/main.go`](https://github.com/Ellisata/iot-gateway-drivers/blob/main/opcua/main.go) 的 `formOcUa`、[`abb/main.go`](https://github.com/Ellisata/iot-gateway-drivers/blob/main/abb/main.go) 的 `formRWS`（含 `props` 密码框、`select` 三态、`value` 默认值的写法）。表单里的 `field` 就是 `Connect` 收到的 `protocolJSON` 的键 —— 两边错开一个字母的症状是「用户填了参数但它不生效」，没有任何报错，所以值得用一条测试把两个集合对上（见 [`dlt645/main_test.go`](https://github.com/Ellisata/iot-gateway-drivers/blob/main/dlt645/main_test.go) 的 `TestFormsMatchConfigStruct`，以及 [`modbus/main_test.go`](https://github.com/Ellisata/iot-gateway-drivers/blob/main/modbus/main_test.go) 的 `TestSerialParamsAreConfigurable`）。**按协议而非按插件** —— TCP 填 host/port，RTU 填串口号。 |
 | `Discovery` | 该协议的**局域网扫描发现**能力，见 [§2.6](#26-声明扫描能力discovery)。`nil` = 不支持扫描，该协议不会出现在扫描页的协议下拉里。**可选字段**，所以加了它不会让旧插件失效；但**串口协议（`SerialExclusive`）不得声明它** —— 探测的目标模型是 host/port，表达不了 `comPort`。 |
+| `PointDiscovery` | 该协议的**点位范围扫描**能力，见 [§2.7](#27-声明点位扫描能力pointdiscovery)。`nil` = 不支持；串口协议允许声明。 |
+| `TopicList` | 该协议的**表单条目列表读取**能力，见 [§2.10](#210-声明条目列表能力topiclist)。`nil` = 不支持（设备配置表单不显示「从设备读取 topic 列表」按钮）。可选字段，不递增 `APIVersion`；串口协议允许声明。 |
 
 ### 2.2 数据类型
 
@@ -824,6 +826,55 @@ driversdk.Protocol{
 网关侧：任务引擎的**动作模式**（`robot_task.action_name` 非空）直接经控制服务
 调用这三个方法，按 `goalId` 每 2 秒查询一次状态；点位模式与动作模式共用同一状态机。
 `Actions` 是可选能力标记，不递增 `APIVersion`。
+
+### 2.10 声明条目列表能力（TopicList）
+
+给设备配置表单加一个「从设备读取 topic 列表」入口：按表单当前连接配置读取设备上已有的
+条目（ROS 2 的 topic）并回填文本框。完整契约见
+[`specs/topic-list.md`](../specs/topic-list.md)。它是**表单辅助查询**，不是扫描任务：
+无会话、无部分结果，也不要求 `protocolJson` 通过完整配置解析（表单的 `topics` 可能
+还空着/写坏，实现只读连接相关字段）。
+
+**① 在该协议的 `Meta.Protocols[]` 里填 `TopicList`**
+
+```go
+driversdk.Protocol{
+    Name:      "ROS2.Bridge",
+    TopicList: ros2drv.TopicList(),   // 返回 *driver.TopicListSpec
+}
+```
+
+`Title` 必填、`MaxBudgetMs` ∈ `[500, 30000]`；可选字段不递增 `APIVersion`；
+串口协议允许声明。
+
+**② 在 `Capabilities.TopicListers` 里给出实现**
+
+```go
+func main() {
+    driversdk.Main(factories(), meta(), driversdk.Capabilities{
+        Probers:      probers(),      // §2.6，可选
+        PointFinders: finders(),      // §2.7，可选
+        TopicListers: topicListers(),
+    })
+}
+
+func topicListers() driversdk.TopicListers {
+    return driversdk.TopicListers{
+        "ROS2.Bridge": func(req driversdk.ListTopicsRequest) (*driver.TopicListResult, error) {
+            return ros2drv.ListTopics(req.ProtocolJSON, req.Deadline)
+        },
+    }
+}
+```
+
+**③ 契约要点**
+
+- 必须在 `req.Budget` 内返回；空列表是成功（返回非 nil 空切片）。
+- 建连失败、元数据服务失败、超时都返回 error —— 用户主动点了按钮，不能像 probe 那样
+  静默成"没扫到"。
+- 不得分配会话、不得持有跨调用资源。
+- `driver.TopicInfo.Type` 可为空（部分元数据服务不返回类型）。
+- 声明了 `TopicList` 却没有对应 lister ⇒ `Serve` 启动即失败。
 
 ## 3. 必须遵守的约定
 

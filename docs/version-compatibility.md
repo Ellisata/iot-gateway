@@ -147,6 +147,11 @@ IOT_GATEWAY_VERSION > 构建注入版本（非 dev）> default.yaml 的 gateway.
 这条规则在 [SDK 的 `Meta` 注释](https://github.com/Ellisata/iot-gateway-sdk/blob/main/driversdk/meta.go)
 里有逐例说明。
 
+> 注：新增**仅由可选 `Meta` 字段声明触发的增量 RPC 方法**按同一精神处理 ——
+> v0.8.0 的 `action.*`、v0.9.0 的 `listTopics`（`Meta.Protocols[].TopicList`）都保持
+> `APIVersion` 6：旧网关不会调用它不认识的方法，旧插件未声明能力时新网关不显示入口也不派发。
+> 上表“新增 RPC 方法 = 是”针对的是会改变既有交互语义或要求双方同时具备的方法。
+
 ## 6. 如何确认现场版本
 
 1. **网关启动日志**（启动时打印解析后的版本与插件线协议版本）：

@@ -72,6 +72,8 @@ const envFixtureTag = "IOTGW_FIXTURE_TAG"
 //	pointscan        给协议挂上点位扫描能力（只动 PointDiscovery）
 //	pointscan2       同 pointscan 但 Title/预算不同，用于验证「热升级后点扫规格现算」
 //	pointscan_serial 同时翻转 SerialExclusive，用于验证串口回退规则
+//	topiclist       给协议挂上条目列表能力（只动 TopicList）
+//	topiclist2      同 topiclist 但 Title/预算不同，用于验证「热升级后列表规格现算」
 //	invalidmeta Meta 非法，Serve 立即失败（模拟新二进制起不来）
 const envFixtureVariant = "IOTGW_FIXTURE_VARIANT"
 
@@ -350,6 +352,12 @@ func fixtureMeta() driversdk.Meta {
 		// 与 pointscan 只差 Title 与预算，理由同 discovery / discovery2：
 		// registrationSig 不含 PointDiscovery，热升级不会重注册。
 		meta.Protocols[0].PointDiscovery = fixturePointSpec("夹具点扫 v2", 3000)
+	case "topiclist":
+		meta.Protocols[0].TopicList = fixtureTopicListSpec("夹具读列表", 2000)
+	case "topiclist2":
+		// 与 topiclist 只差 Title 与预算，理由同 pointscan / pointscan2：
+		// registrationSig 不含 TopicList，热升级不会重注册。
+		meta.Protocols[0].TopicList = fixtureTopicListSpec("夹具读列表 v2", 9000)
 	case "invalidmeta":
 		// Serve 启动期校验会拒绝空协议表，进程随即退出 —— 等价于一个
 		// 编译坏了的新二进制。
@@ -389,6 +397,9 @@ func runFixturePlugin() int {
 	}
 	if meta.Protocols[0].PointDiscovery != nil {
 		caps.PointFinders = driversdk.PointFinders{fixtureProtocol: fixturePointFinder}
+	}
+	if meta.Protocols[0].TopicList != nil {
+		caps.TopicListers = driversdk.TopicListers{fixtureProtocol: fixtureTopicLister}
 	}
 
 	if err := driversdk.Serve(factories, meta, caps); err != nil {
@@ -474,6 +485,36 @@ func fixturePointFinder(req driversdk.FindPointsRequest) (*driver.PointScanResul
 			Note: fmt.Sprintf("protocol=%s budgetMs=%d deadlineSet=%t session=%s",
 				req.Protocol, req.Budget.Milliseconds(), !req.Deadline.IsZero(), sessionTag),
 		}},
+	}, nil
+}
+
+// fixtureTopicListSpec 夹具协议的条目列表声明。
+func fixtureTopicListSpec(title string, budgetMs int) *driver.TopicListSpec {
+	return &driver.TopicListSpec{
+		Title:       title,
+		Description: "夹具读取列表：把收到的 protocolJson 回传在类型字段里",
+		MaxBudgetMs: budgetMs,
+	}
+}
+
+// fixtureTopicLister 夹具的条目列表实现。
+//
+// 与 fixtureProbe 同一条思路：不连任何真实设备，把输入回在结果里，使测试能断言
+// 「结果确实穿过进程边界、且 ProtocolJSON/预算无损」。首条的 Type 放 protocolJson
+// 原文，第二条放预算（ms）—— 两者都是自由文本且会原样过线。
+func fixtureTopicLister(req driversdk.ListTopicsRequest) (*driver.TopicListResult, error) {
+	if req.ProtocolJSON == `{"error":true}` {
+		return nil, errors.New("fixture list topics error")
+	}
+	if req.ProtocolJSON == `{"empty":true}` {
+		return &driver.TopicListResult{Topics: []driver.TopicInfo{}}, nil
+	}
+	return &driver.TopicListResult{
+		Topics: []driver.TopicInfo{
+			{Name: "/fixture-" + req.Protocol, Type: req.ProtocolJSON},
+			{Name: "/budget", Type: strconv.FormatInt(req.Budget.Milliseconds(), 10)},
+		},
+		ElapsedMs: 7,
 	}, nil
 }
 

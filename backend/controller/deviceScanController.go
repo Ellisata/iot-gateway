@@ -187,6 +187,49 @@ func (ctr *DeviceScanController) PointCapability(c *gin.Context) {
 	c.JSON(200, response.Success(data))
 }
 
+// ==================== 表单条目列表查询（从设备读取 topic 列表） ====================
+
+// TopicCapability 查询某个协议是否支持「从设备读取 topic 列表」。
+//
+// 与 PointCapability 同一条取舍：不支持是正常答案（200 + supported=false），
+// 前端据它决定按钮隐藏、禁用还是可用。
+func (ctr *DeviceScanController) TopicCapability(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	var req dto.TopicCapabilityQueryDTO
+	if err := c.ShouldBindQuery(&req); err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+
+	data, err := ctr.deviceScanService.TopicCapability(ctx, req.ProtocolName)
+	if err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+	c.JSON(200, response.Success(data))
+}
+
+// ListTopics 按表单当前连接配置读取设备上已有的条目列表（ROS 2 的 topic）。
+//
+// 同步接口，最坏约 9s（与点扫同一组预算钳制）；前端显式放宽 axios 超时。
+func (ctr *DeviceScanController) ListTopics(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	var req dto.ListTopicsDTO
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+
+	data, err := ctr.deviceScanService.ListTopics(ctx, &req)
+	if err != nil {
+		c.JSON(200, appError.HandleErrorCtx(ctx, err))
+		return
+	}
+	c.JSON(200, response.Success(data))
+}
+
 // DiscoverPoints 对一台已存在的设备发起一次范围扫描。
 //
 // **同步返回**（与 Start 的"登记任务即返回"相反）：插件侧一次扫描覆盖整段、

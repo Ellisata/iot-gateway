@@ -38,6 +38,28 @@ type fakePointSource struct {
 
 	result *driver.PointScanResult
 	err    error
+
+	// 条目列表能力（TopicListSource）。与点扫共用同一个替身，字段分开命名，
+	// 避免两条链路的记录互相覆盖。
+	topicSpecs      []driver.ProtocolTopicList
+	topicResult     *driver.TopicListResult
+	topicErr        error
+	gotTopicProto   string
+	gotTopicProtoJS string
+}
+
+func (f *fakePointSource) TopicListSpecs() []driver.ProtocolTopicList { return f.topicSpecs }
+
+func (f *fakePointSource) ListTopics(_ context.Context, protocol, protocolJSON string) (*driver.TopicListResult, error) {
+	f.gotTopicProto = protocol
+	f.gotTopicProtoJS = protocolJSON
+	if f.topicErr != nil {
+		return f.topicResult, f.topicErr
+	}
+	if f.topicResult != nil {
+		return f.topicResult, nil
+	}
+	return &driver.TopicListResult{Topics: []driver.TopicInfo{}}, nil
 }
 
 func (f *fakePointSource) PointDiscoverySpecs() []driver.ProtocolPointDiscovery { return f.specs }

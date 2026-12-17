@@ -33,5 +33,9 @@ func DeviceScanRoutes(r gin.IRouter, dsc *controller.DeviceScanController) {
 		scan.GET("/pointCapability", dsc.PointCapability)
 		scan.POST("/discoverPoints", dsc.DiscoverPoints)
 		scan.POST("/createAddresses", dsc.CreateAddresses)
+
+		// 设备配置表单的条目列表查询（「从设备读取 topic 列表」）
+		scan.GET("/topicCapability", dsc.TopicCapability)
+		scan.POST("/listTopics", dsc.ListTopics)
 	}
 }

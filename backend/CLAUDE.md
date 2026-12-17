@@ -504,13 +504,14 @@ delivery，带断网缓存/补发)**。只需要同步写入的项目直接用 `
    driversdk.Main(factories(), meta(), driversdk.Capabilities{
        Probers:      probers(),      // 局域网扫描发现(Meta 里的 Discovery)
        PointFinders: finders(),      // 点位范围扫描(Meta 里的 PointDiscovery)
+       TopicListers: topicListers(), // 表单条目列表读取(Meta 里的 TopicList)
    })
    ```
 
-   一旦某个协议在 `Meta` 里声明了 `Discovery` / `PointDiscovery`,对应的能力表里就必须有
+   一旦某个协议在 `Meta` 里声明了 `Discovery` / `PointDiscovery` / `TopicList`,对应的能力表里就必须有
    那一项,否则**插件启动即失败**(与"每个协议都必须有工厂"同一条校验)。
    写 prober 的五条契约见 [../docs/driver-plugins.md](../docs/driver-plugins.md) §2.6,
-   写 finder 的见同文 §2.7。
+   写 finder 的见同文 §2.7,写 lister 的见同文 §2.10。
    **串口协议可以声明 `PointDiscovery` 但不能声明 `Discovery`** —— 这条不对称是刻意的,
    理由见 [specs/point-discovery.md](specs/point-discovery.md) §3。
 3. `Meta` 一次性声明协议列表(一个插件可提供多个协议)、类型 scope、类型表与各协议的配置表单;

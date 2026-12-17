@@ -221,3 +221,47 @@ export function createAddressesFromScan(data) {
     timeout: 30000,
   })
 }
+
+// ==================== 表单条目列表查询（从设备读取 topic 列表） ====================
+//
+// 与点位扫描共用 deviceScan.enabled 总开关与同一组同步 HTTP 预算（网关最坏约 9s）。
+// 面向的是设备配置表单里**尚未保存**的连接配置，因此 protocolJson 由客户端传入
+// （与「测试连接」同一信任边界）。
+
+/**
+ * 查询某个协议是否支持「从设备读取 topic 列表」。
+ *
+ * 与 getPointCapability 同一条约定：不支持是正常答案（200 + supported=false），
+ * 调用方据 enabled/supported 决定按钮隐藏、禁用还是可用。
+ *
+ * @param {string} protocolName 协议名
+ * @returns {Promise<{enabled:boolean, supported:boolean, protocol:string,
+ *   spec?:{title:string, description?:string, titleI18n?:object,
+ *     descriptionI18n?:object}}>}
+ */
+export function getTopicCapability(protocolName) {
+  return request({
+    url: '/deviceScan/topicCapability',
+    method: 'get',
+    params: { protocolName },
+  })
+}
+
+/**
+ * 按表单当前连接配置读取设备上已有的条目列表（ROS 2 的 topic）。
+ *
+ * **同步接口，最坏约 9 秒**：显式覆盖 axios 超时，免得将来有人把它调小。
+ * 失败时保留表单原内容，由响应拦截器统一提示。
+ *
+ * @param {{protocolName:string, protocolJson:object}} data
+ * @returns {Promise<{protocol:string,
+ *   topics:Array<{name:string, type?:string}>, elapsedMs?:number}>}
+ */
+export function listTopics(data) {
+  return request({
+    url: '/deviceScan/listTopics',
+    method: 'post',
+    data,
+    timeout: 15000,
+  })
+}

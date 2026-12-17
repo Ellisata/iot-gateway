@@ -986,6 +986,23 @@ var agentApiSurface = map[string]SurfaceEntry{
 		Note: "与 createDevices 相反：**采信客户端的全部 items 字段**，唯一的服务端权威是 deviceId",
 	},
 
+	// ==================== 表单条目列表查询（从设备读取 topic 列表） ====================
+	"GET /deviceScan/topicCapability": {
+		Access: AccessRead,
+		Params: argQuery(dto.TopicCapabilityQueryDTO{}, map[string]string{
+			"protocolName": "协议名（决定该协议是否声明 TopicList 能力与规格）",
+		}),
+	},
+	"POST /deviceScan/listTopics": {
+		Access: AccessProbe,
+		Params: argBody(dto.ListTopicsDTO{}, map[string]string{
+			"protocolName": "协议名（Meta.Protocols[].Name）",
+			"protocolJson": "**表单当前尚未保存的连接配置**（只读连接字段；可在此接口真实拨号）",
+		}),
+		Note: "**同步阻塞**，最长约 7s（网关侧硬钳）；无会话、不影响采集。" +
+			"与 testDeviceConnection 同一信任边界：按客户端给的配置拨号，dsh 侧 HTTP 超时必须 > 8s",
+	},
+
 	// ==================== 运行期配置开关 ====================
 	"GET /systemConfig/list": {
 		Access: AccessRead,
