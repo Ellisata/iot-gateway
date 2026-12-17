@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,6 +49,12 @@ type Pusher interface {
 	PushRecordsToChannel(channelID string, records []collector.CollectedRecord) (bool, error)
 }
 
+// FlowLauncher 流程调度引擎提供的能力：按流程定义 ID 创建一次执行。
+// 生产实现是 *service.FlowService（由 main 延迟绑定，打破构造环）。
+type FlowLauncher interface {
+	StartFlow(ctx context.Context, flowID string, params map[string]any, source, operator string) (runID string, err error)
+}
+
 // Engine 事件触发规则引擎。
 //
 // 实现 collector.RecordSink：采集协程把每批记录交给 PushRecords，本引擎只做
@@ -59,9 +66,10 @@ type Engine struct {
 	db     *gorm.DB
 	pusher Pusher
 
-	mu     sync.RWMutex
-	reader PointReader
-	now    func() time.Time
+	mu           sync.RWMutex
+	reader       PointReader
+	flowLauncher FlowLauncher
+	now          func() time.Time
 
 	running       bool
 	rules         map[string]*ruleState
@@ -117,6 +125,14 @@ func NewEngine(db *gorm.DB, pusher Pusher) *Engine {
 func (e *Engine) BindCollector(reader PointReader) {
 	e.mu.Lock()
 	e.reader = reader
+	e.mu.Unlock()
+}
+
+// BindFlowLauncher 绑定流程调度引擎（late binding）。动作类型为 flow 的规则
+// 通过它创建流程执行；未绑定时触发记录为 action_failed。
+func (e *Engine) BindFlowLauncher(l FlowLauncher) {
+	e.mu.Lock()
+	e.flowLauncher = l
 	e.mu.Unlock()
 }
 
@@ -323,6 +339,8 @@ func (e *Engine) enqueueLocked(st *ruleState, now time.Time) {
 		actionDeviceID:    st.rule.actionDeviceID,
 		actionAddresses:   st.rule.actionAddresses,
 		targetChannelID:   st.rule.targetChannelID,
+		actionType:        st.rule.actionType,
+		flowID:            st.rule.flowID,
 		timeout:           st.rule.timeout,
 		conditionSnapshot: buildConditionSnapshot(st.rule, e.samples, now),
 	}
@@ -355,6 +373,8 @@ type job struct {
 	actionDeviceID  string
 	actionAddresses []po.DeviceAddress
 	targetChannelID string
+	actionType      string
+	flowID          string
 	timeout         time.Duration
 
 	conditionSnapshot string
@@ -500,6 +520,9 @@ func (e *Engine) executeJob(j job) {
 // runJob 读取动作点位并定向推送。records 即使推送失败也会返回（供最近触发视图
 // 展示"读到了什么、卡在哪一步"）；读取失败时才为空。
 func (e *Engine) runJob(j job) (status, errText, actionJSON string, records []collector.CollectedRecord) {
+	if j.actionType == po.TriggerActionFlow {
+		return e.runFlowJob(j)
+	}
 	e.mu.RLock()
 	reader := e.reader
 	baseCtx := e.baseCtx
@@ -573,6 +596,53 @@ func (e *Engine) runJob(j job) (status, errText, actionJSON string, records []co
 		return StatusPushFailed, "push rejected", actionJSON, records
 	}
 	return StatusSuccess, "", actionJSON, records
+}
+
+// runFlowJob 执行动作类型为 flow 的规则：创建一次流程执行并记录 runId。
+//
+// 只负责发起（流程执行本身由 flowengine 异步推进），因此规则的单飞/冷却
+// 语义与推送规则一致：发起成功即算触发成功。
+func (e *Engine) runFlowJob(j job) (status, errText, actionJSON string, records []collector.CollectedRecord) {
+	e.mu.RLock()
+	launcher := e.flowLauncher
+	baseCtx := e.baseCtx
+	e.mu.RUnlock()
+
+	if launcher == nil {
+		return StatusActionFailed, "flow engine not bound", "", nil
+	}
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	timeout := j.timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, timeout)
+	defer cancel()
+
+	operator := j.ruleCode
+	if operator == "" {
+		operator = "trigger"
+	}
+	params := map[string]any{
+		"triggerId": j.triggerID,
+		"ruleId":    j.ruleID,
+		"ruleCode":  j.ruleCode,
+		"ruleName":  j.ruleName,
+		"firedAt":   j.firedAt.Format("2006-01-02 15:04:05.000"),
+	}
+	// 条件快照一并传给流程：conditions 是触发时刻各条件的扁平列表，
+	// values 是点位 ID/点位名称到样本值的映射，供流程步骤模板引用。
+	if snap, values, ok := flowConditionParams(j.conditionSnapshot); ok {
+		params["conditions"] = snap
+		params["values"] = values
+	}
+	runID, err := launcher.StartFlow(ctx, j.flowID, params, "trigger", operator)
+	if err != nil {
+		return StatusActionFailed, err.Error(), "", nil
+	}
+	return StatusSuccess, "", buildFlowActionResult(j.flowID, runID), nil
 }
 
 // finishJob 清单飞标记；若在飞行期间又出现了新的上升沿，补发一次。
@@ -673,6 +743,19 @@ func (e *Engine) applySnapshotLocked(snap *ruleSnapshot) {
 	e.conditionIDs = condIDs
 }
 
+// normalizeActionType 归一化触发规则动作类型：空串视为默认的 push_channel。
+// 返回空串表示不认识的类型（加载规则时跳过该行）。
+func normalizeActionType(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "", po.TriggerActionPushChannel:
+		return po.TriggerActionPushChannel
+	case po.TriggerActionFlow:
+		return po.TriggerActionFlow
+	default:
+		return ""
+	}
+}
+
 // ---------------- 规则加载与编译 ----------------
 
 type ruleSnapshot struct {
@@ -701,6 +784,15 @@ func (e *Engine) loadSnapshot() (*ruleSnapshot, error) {
 	parsed := make([]parsedRule, 0, len(rows))
 	idSet := make(map[string]struct{})
 	for _, row := range rows {
+		actionType := normalizeActionType(row.ActionType)
+		if actionType == "" {
+			logger.Warn("triggerrule: rule %s has unknown action_type %q, skipped", row.ID, row.ActionType)
+			continue
+		}
+		if actionType == po.TriggerActionFlow && strings.TrimSpace(row.FlowID) == "" {
+			logger.Warn("triggerrule: rule %s action_type is flow but flow_id is empty, skipped", row.ID)
+			continue
+		}
 		var actionIDs []string
 		if err := json.Unmarshal([]byte(row.ActionAddressIDs), &actionIDs); err != nil {
 			logger.Warn("triggerrule: rule %s action_address_ids is not a JSON array, skipped: %v", row.ID, err)
@@ -774,6 +866,8 @@ func (e *Engine) loadSnapshot() (*ruleSnapshot, error) {
 			status:          p.row.Status,
 			actionDeviceID:  p.row.ActionDeviceID,
 			targetChannelID: p.row.TargetChannelID,
+			actionType:      normalizeActionType(p.row.ActionType),
+			flowID:          strings.TrimSpace(p.row.FlowID),
 			cooldown:        time.Duration(p.row.CooldownMs) * time.Millisecond,
 			timeout:         time.Duration(p.row.TimeoutMs) * time.Millisecond,
 		}
@@ -887,4 +981,42 @@ func ruleSignature(row po.TriggerRule, actions, conditions []po.DeviceAddress, d
 	h := fnv.New64a()
 	_, _ = h.Write(raw)
 	return h.Sum64()
+}
+
+// flowConditionParams 把触发时刻的条件快照 JSON 展开成流程参数。
+func flowConditionParams(snapshotJSON string) ([]map[string]any, map[string]string, bool) {
+	if strings.TrimSpace(snapshotJSON) == "" {
+		return nil, nil, false
+	}
+	var snap conditionSnapshot
+	if err := json.Unmarshal([]byte(snapshotJSON), &snap); err != nil {
+		return nil, nil, false
+	}
+	flat := make([]map[string]any, 0)
+	values := make(map[string]string)
+	for _, g := range snap.Groups {
+		for _, c := range g.Conditions {
+			flat = append(flat, map[string]any{
+				"addressId":   c.AddressID,
+				"addressName": c.AddressName,
+				"deviceId":    c.DeviceID,
+				"op":          c.Op,
+				"values":      c.Values,
+				"value":       c.Value,
+				"kind":        c.Kind,
+				"quality":     c.Quality,
+				"sampledAt":   c.SampledAt,
+			})
+			if c.AddressID != "" {
+				values[c.AddressID] = c.Value
+			}
+			if c.AddressName != "" {
+				values[c.AddressName] = c.Value
+			}
+		}
+	}
+	if len(flat) == 0 {
+		return nil, nil, false
+	}
+	return flat, values, true
 }

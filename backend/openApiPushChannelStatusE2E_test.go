@@ -63,7 +63,7 @@ func TestOpenApiPushChannelStatusEndToEnd(t *testing.T) {
 	pushEngine := push.NewEngine(db, nil)
 	openApiCtrl := controller.NewOpenApiController(nil, nil, nil, nil, nil, nil, nil, pushEngine)
 	engine := gin.New()
-	router.OpenApiRoutes(engine, secretSvc, openApiCtrl, controller.NewDeviceScanController(nil), nil)
+	router.OpenApiRoutes(engine, secretSvc, openApiCtrl, controller.NewDeviceScanController(nil), nil, nil)
 
 	body, status := doRequestWithKey(t, engine, apiKey, "/openApi/pushChannel/status")
 	if status != http.StatusOK {

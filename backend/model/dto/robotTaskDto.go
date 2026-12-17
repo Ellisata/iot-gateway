@@ -58,16 +58,19 @@ type PageRobotTaskDefDTO struct {
 // 一次执行记录（不创建任务定义，taskName 必填但不要求唯一）。
 type ExecuteRobotTaskRunDTO struct {
 	TaskDefID string `json:"taskDefId"`
+	// GoalOverride 按任务定义执行时覆盖定义里的 goal（流程模板参数场景使用）；
+	// 为空表示沿用定义保存的 goal 或驱动目标模板。
+	GoalOverride json.RawMessage `json:"goalOverride"`
 
-	TaskName         string `json:"taskName"`
-	TargetDeviceID   string `json:"targetDeviceId"`
-	TargetDeviceCode string `json:"targetDeviceCode"`
-	SourceDeviceID   string `json:"sourceDeviceId"`
-	ActionName       string `json:"actionName"`
-	Goal             json.RawMessage `json:"goal"`
-	StatusAddressID  string `json:"statusAddressId"`
-	CancelAddressID  string `json:"cancelAddressId"`
-	TimeoutMS        int    `json:"timeoutMs"`
+	TaskName         string             `json:"taskName"`
+	TargetDeviceID   string             `json:"targetDeviceId"`
+	TargetDeviceCode string             `json:"targetDeviceCode"`
+	SourceDeviceID   string             `json:"sourceDeviceId"`
+	ActionName       string             `json:"actionName"`
+	Goal             json.RawMessage    `json:"goal"`
+	StatusAddressID  string             `json:"statusAddressId"`
+	CancelAddressID  string             `json:"cancelAddressId"`
+	TimeoutMS        int                `json:"timeoutMs"`
 	Items            []RobotTaskItemDTO `json:"items" binding:"max=50,dive"`
 }
 

@@ -51,9 +51,12 @@ type compiledRule struct {
 	actionDeviceID  string
 	actionAddresses []po.DeviceAddress
 	targetChannelID string
-	groups          []compiledGroup
-	cooldown        time.Duration
-	timeout         time.Duration
+	// actionType 动作类型：push_channel（默认）/ flow；flowID 为流程定义 ID。
+	actionType string
+	flowID     string
+	groups     []compiledGroup
+	cooldown   time.Duration
+	timeout    time.Duration
 	// sig 规则自身 + 引用元数据的签名：签名相同的规则在热加载时保留边沿/冷却状态。
 	sig uint64
 }
@@ -153,3 +156,12 @@ func effectiveInterval(addr po.DeviceAddress, groups map[string]po.CollectorGrou
 	}
 	return defaultSampleInterval
 }
+
+// EffectiveInterval 导出点位实际生效的采集周期（绑定组用组周期，否则
+// scan_frequency，兜底 1s）。供 flowengine 的 wait_point 步骤判断样本陈旧。
+func EffectiveInterval(addr po.DeviceAddress, groups map[string]po.CollectorGroup) time.Duration {
+	return effectiveInterval(addr, groups)
+}
+
+// StaleFactor 样本陈旧的容差倍数（超过 StaleFactor 个采集周期视为陈旧）。
+const StaleFactor = staleFactor

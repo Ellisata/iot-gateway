@@ -2038,6 +2038,178 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
   ROS 2 的 Action 状态点），网关据此丢弃"下发之前采集到的旧状态"，不会把上一个
   任务的结果当成本次结果；没有源端时间的状态点无法做这层保护。
 
+### 4.25 流程编排（任务调度引擎）
+
+流程定义（`flow_def`）把多个步骤编排成可复用的流程，执行时生成流程执行记录
+（`flow_run`）并逐步推进。支持十三种步骤：
+
+- `robot_task`：按 `taskDefId` 执行一次机器人任务定义（异步提交，按机器人任务
+  执行记录跟踪到终态；失败/超时/被取消都按步骤失败处理）；可选 `config.goal`
+  覆盖任务定义的 goal（JSON 对象，字符串值支持模板变量）；
+- `write_point`：向一台设备的若干点位写值（经控制服务，受 `control.enabled`、
+  协议 `Writable` 与点位写权限约束）；
+- `delay`：等待 `durationMs` 毫秒；
+- `wait_point`：等待点位满足 DNF 条件（`config.conditions.groups[].conditions[]`，
+  `{addressId, op, values}`，组内 AND、组间 OR，比较语义同事件触发规则）。只统计
+  步骤开始之后到达的采集记录，样本陈旧（超过 3 个采集周期）或质量不可用按不满足
+  处理；满足后步骤完成，输出含 `matchedAtMs` 与样本快照；默认超时 5 分钟；
+- `script`：在 goja 沙箱执行 `function run(ctx)`，`ctx` 提供 `run`（执行信息）、
+  `params`（触发参数）、`steps`（已完成步骤输出）、`log(...)`；抛异常即步骤失败，
+  返回对象作为步骤输出（非对象值放在 `result` 下）。默认超时 2 秒（同时作为脚本
+  中断时限）；保存时做语法校验；
+- `sub_flow`：调用另一个启用的流程定义（`config.flowId`，可选 `params` JSON 对象、
+  `wait` 默认 `true`）。`wait=true` 时步骤保持 `RUNNING` 并按 `externalRef`（子流程
+  执行 ID）轮询到终态：成功时输出 `flowRunId`、`context` 与子流程 `steps`（父流程模板
+  可引用 `steps.<子步骤>.steps.<步骤ID>`），失败时透传子流程失败原因；`wait=false`
+  只创建子流程并立即成功。子流程不能调用自身、不能形成循环调用（保存时校验）；
+  取消/超时父流程会尽力取消子流程；重启后按 `externalRef` 恢复跟踪；
+- `http`：发起一次 HTTP 请求（`method` 默认 GET，支持 GET/POST/PUT/PATCH/DELETE/HEAD；
+  `url` 仅接受 http/https；可选 `headers`、`body`、`successStatus` 状态码数组）。
+  默认 2xx 成功；非 2xx 或网络错误判步骤失败；响应体最多读取 64 KiB，输出
+  `statusCode`、`body`，合法 JSON 时另含 `json`；默认超时 10 秒；
+- `notify`：通过报警 Webhook 同步发送一条通知（`webhookId` 为空时发送到全部启用的
+  报警 Webhook；`title` 作为通知目标名称、`content` 必填、`level` 默认 `warning`）。
+  消息以「流程通知」标题复用报警 Webhook 的平台报文格式（钉钉/企微/飞书/自定义），
+  失败按步骤失败处理（输出含 `sent`/`failed`/`webhookIds`）；默认超时 15 秒。
+- `condition`（条件分支）：配置 `{"expr":"<模板表达式>"}`，表达式采用与参数模板相同
+  的 Go `text/template` 语法（`params` / `steps` / `run`），渲染结果必须是布尔文本
+  （`true`/`false`，也接受 `1`/`0`、`yes`/`no`、`on`/`off`），否则按步骤失败处理。
+  为真走 `next`，为假走步骤级 `elseNext`（为空表示流程直接成功结束）；两条路径可
+  汇合到同一步骤（顺序分支，无需 join，未走到的路径不产生步骤记录）。`elseNext`
+  仅 `condition` 步骤可设置，仍须满足无环与全部步骤可达；步骤输出为
+  `{"result": true|false}`。`condition` 不能出现在 `fork` 并行分支内（分支内需保持
+  单一线性路径）。默认超时 2 秒；
+
+- `fork` / `join`（并行分支）：`fork` 配置 `{"branches":["<分支起始步骤ID>",...],"join":"<join步骤ID>"}`，
+  自身立即完成并清空主游标（`fork.next` 必须为空）；每条分支从起始步骤沿 `next`
+  独立执行，必须到达 `join` 步骤，分支之间步骤不得重叠、不得嵌套 fork/join、不支持
+  `onFailure`。`join` 配置 `{"forkId":"<fork步骤ID>","mode":"all|any"}`（`all` 默认）：
+  `all` 全部分支到达 join 才继续，任一分支失败则 join 失败并取消其余运行中分支；
+  `any` 任一分支到达即继续并取消其余分支，全部分支失败才判 join 失败。分支步骤输出
+  照常并入流程上下文 `steps`；分支步骤记录带 `branchId`（`<forkId>#<序号>`）。
+- `for_each`（批量迭代）：配置 `{"flowId":"<子流程ID>","items":<数组或数组模板>,"params":{...},"parallel":1,"continueOnError":false}`，
+  对 `items` 中每项启动一次子流程执行（最多 20 项，并发度 1–8，默认 1）；子流程参数为
+  `params`（按父流程参数渲染）附加 `item`/`index`/`total`。`items` 可写 JSON 数组
+  （字符串内支持模板）或模板文本（如经 `json` 函数输出 JSON 数组）。步骤输出
+  `total`/`succeeded`/`failed`/`results[]`（每项含 `index`/`flowRunId`/`status` 与
+  成功子流程的 `steps`）。默认任一子流程失败则步骤失败；`continueOnError=true` 时
+  继续其余迭代并只在输出汇总失败。进度状态保存在步骤 `externalRef`，网关重启后继续
+  跟踪；取消/超时会尽力取消所有子流程。`for_each` 与 `sub_flow` 同样校验目标流程
+  存在且启用、禁止自引用与循环调用。
+- `action_goal`（原生机器人动作）：直接把一条 goal 提交给设备协议动作
+  （`driver.Actioner`），无需预先创建任务定义，复用机器人任务执行记录跟踪到终态。
+  配置 `{"deviceId":"<目标设备ID>","actionName":"<动作名>","goal":{...},"taskTimeoutMs":0,"statusAddressId":"","cancelAddressId":""}`；
+  `goal` 可选（JSON 对象，字符串值支持模板），留空交给驱动目标模板。
+
+部分步骤配置的字符串字段（`write_point` 的 `value`、`robot_task` 的 `goal`、
+`sub_flow` 的 `params`、`http` 的 `url`/`headers`/`body`、`notify` 的
+`title`/`content`/`level`、`condition` 的 `expr`）支持参数模板：采用 Go `text/template` 语法，可用变量
+`params`（触发参数）、`steps`（已完成步骤输出，如 `steps.<步骤ID>.robotTaskRunId`）、
+`run`（当前执行信息 `id`/`flowId`/`flowName`/`source`/`operator`），另提供 `json`
+函数把值序列化为 JSON 字符串；缺失的键按错误处理（步骤失败）。保存定义时校验模板
+语法，引用是否存在到执行时才判断。事件触发规则拉起流程时，流程参数自动附带
+`conditions`（触发时刻各条件扁平列表，含 `addressId`/`addressName`/`value`/`op`/
+`sampledAt` 等）与 `values`（点位 ID / 名称到样本值的映射），可直接在模板里引用。
+
+步骤通过 `next` 显式串联（为空表示流程在该步骤成功后结束；`condition` 的假分支
+由步骤级字段 `elseNext` 指定），`onFailure` 指定失败分支入口（失败分支结束后流程终态仍为 `FAILED`）。定义可声明流程级互斥资源
+`resources`（字符串数组）与 `resourcePolicy`（`queue` 默认排队 / `reject` 立即失败）：
+执行进入 `RUNNING` 前一次性占用全部资源名，结束或取消时释放；资源被占用时
+`PENDING` 执行的 `message` 为 `等待资源: ...`。定义示例：
+
+```json
+{
+  "name": "CNC 上下料流程",
+  "definition": {
+    "resources": ["robot-a"],
+    "resourcePolicy": "queue",
+    "steps": [
+      {"id": "load", "type": "robot_task", "config": {"taskDefId": "<任务定义ID>"},
+       "next": "done_wait", "onFailure": "fault", "timeoutMs": 180000},
+      {"id": "done_wait", "type": "wait_point",
+       "config": {"conditions": {"groups": [{"conditions": [
+         {"addressId": "<加工完成位ID>", "op": "eq", "values": ["1"]}]}]}},
+       "next": "allow", "timeoutMs": 600000},
+      {"id": "allow", "type": "write_point",
+       "config": {"deviceId": "<PLC设备ID>", "items": [{"deviceAddressId": "<继续位ID>", "value": "1"}]}},
+      {"id": "fault", "type": "write_point",
+       "config": {"deviceId": "<PLC设备ID>", "items": [{"deviceAddressId": "<故障位ID>", "value": "1"}]}}
+    ]
+  }
+}
+```
+
+| 方法 | 路径 | 说明 |
+| ---- | ---- | ---- |
+| POST | `/openApi/flowDef/create` | 创建流程定义（`name`/`description`/`status`/`definition`） |
+| POST | `/openApi/flowDef/update` | 更新流程定义（整对象覆盖，`id` 必填；`version` +1） |
+| POST | `/openApi/flowDef/delete` | 删除流程定义（`{"id":"..."}`，被触发规则、定时调度或报警触发引用时拒绝；历史执行保留） |
+| GET | `/openApi/flowDef/page` | 流程定义分页（`page`/`size` 必填，`name`/`status` 可选） |
+| GET | `/openApi/flowDef/get?id=` | 流程定义详情（含解析后的 `steps`、`resources`、`resourcePolicy` 与 `wait_point` 条件点位元信息 `conditionAddresses`） |
+| POST | `/openApi/flowRun/execute` | 执行流程（`{"flowId":"...","params":{...}}`，写接口；停用流程拒绝） |
+| GET | `/openApi/flowRun/page` | 流程执行分页（`page`/`size` 必填，`status`/`flowId`/`flowName` 可选） |
+| GET | `/openApi/flowRun/get?id=` | 流程执行详情（含 `steps` 步骤执行记录与 `definitionSteps` 定义快照） |
+| GET | `/openApi/flowRun/events?runId=` | 流程执行状态迁移事件（可选 `limit`，默认 100，最大 500） |
+| POST | `/openApi/flowRun/cancel` | 取消执行（`{"id":"<runId>"}`；执行中的机器人任务会尽力取消） |
+
+执行状态：`PENDING` / `RUNNING` / `SUCCEEDED` / `FAILED` / `CANCELLED`。
+步骤执行记录 `status`：`RUNNING` / `SUCCEEDED` / `FAILED` / `CANCELLED`；异步步骤
+的外部句柄记录在 `externalRef`（`robot_task` 为机器人任务执行记录 ID，`sub_flow`
+为子流程执行记录 ID）。
+网关重启后：`robot_task` / `sub_flow` 步骤按 `externalRef` 恢复跟踪、`wait_point`
+步骤继续等待新样本，其余执行中的步骤判失败并进入失败分支；`PENDING` 执行继续被调度。
+
+事件触发规则也可拉起流程：规则字段 `actionType` 取 `flow`，`flowId` 指向启用的
+流程定义；条件上升沿创建一次流程执行（`source=trigger`）。流程被任何触发规则
+引用时拒绝删除（`44008`）。
+
+并行分支的内置限制：步骤 ID 流程内唯一（`flow_step_run(run_id, step_id)` 唯一），
+分支数 ≤ 8；`fork` 与 `join` 必须成对出现且一对一；分支内步骤不支持 `onFailure`、
+不能包含 `condition`；当前不支持分支内嵌套 fork/join。
+
+### 4.26 流程定时调度（cron）
+
+按 5 段 cron 表达式（分 时 日 月 周，网关本地时区）周期性拉起流程定义：到点以
+`source=cron`、`operator=<调度名称>` 创建一次流程执行，并把 `scheduleId` /
+`scheduleName` / `firedAt` 合并进流程参数（覆盖调度配置里的同名参数）。支持
+`*`、列表、区间与步长（`*/5`、`a-b/n`），月份/星期可用英文缩写，星期日写作 `0`
+或 `7`；日与周同时受限时按经典 cron 语义取「或」。网关停机期间错过的触发不补跑；
+重启后从当前时刻计算下一次触发。
+
+| 方法 | 路径 | 说明 |
+| ---- | ---- | ---- |
+| POST | `/openApi/flowSchedule/create` | 创建定时调度（`name`/`description`/`flowId`/`cronExpr`/`params`/`status`） |
+| POST | `/openApi/flowSchedule/update` | 更新定时调度（整对象覆盖，`id` 必填；最近触发信息保留） |
+| POST | `/openApi/flowSchedule/delete` | 删除定时调度（`{"id":"..."}`；历史流程执行保留） |
+| GET | `/openApi/flowSchedule/page` | 定时调度分页（`page`/`size` 必填，`name`/`flowId`/`status` 可选） |
+| GET | `/openApi/flowSchedule/get?id=` | 定时调度详情（含服务层现算的 `nextFireAtMs`） |
+
+调度响应含最近触发观测字段：`lastFiredAtMs`（计划触发时刻）、`lastRunId`、
+`lastError`。被定时调度引用的流程定义拒绝删除（`44009`）。
+
+### 4.27 流程报警触发
+
+报警事件（设备/推送通道断联、点位质量、点位阈值越限及恢复）产生时，按配置的
+过滤条件拉起指定流程执行：引擎以 `source=alarm`、`operator=<触发名称>` 创建执行，
+并把 `alarmId` / `alarmType` / `targetId` / `targetName` / `targetType` / `level` /
+`content` / `status` / `firstOccurTime` / `lastOccurTime` / `clearTime` / `occurredAt`
+以及 `alarmTriggerId` / `alarmTriggerName` 合并进流程参数（覆盖 `params` 里的同名键）。
+`onStatus` 取 `active`（报警发生，默认）/ `cleared`（报警恢复）/ `any`；
+`alarmTypes`（`offline`/`quality`/`threshold`/`recover`）、`targetTypes`
+（`device`/`channel`/`point`/`point_threshold`）、`levels` 为空数组表示不限制对应维度。
+引擎内部对报警事件只做非阻塞入队，不拖慢报警状态机；配置 CRUD 后立即热加载。
+
+| 方法 | 路径 | 说明 |
+| ---- | ---- | ---- |
+| POST | `/openApi/flowAlarmTrigger/create` | 创建报警触发（`name`/`description`/`flowId`/`onStatus`/`alarmTypes`/`targetTypes`/`levels`/`params`/`status`） |
+| POST | `/openApi/flowAlarmTrigger/update` | 更新报警触发（整对象覆盖，`id` 必填；最近触发信息保留） |
+| POST | `/openApi/flowAlarmTrigger/delete` | 删除报警触发（`{"id":"..."}`；历史流程执行保留） |
+| GET | `/openApi/flowAlarmTrigger/page` | 报警触发分页（`page`/`size` 必填，`name`/`flowId`/`status` 可选） |
+| GET | `/openApi/flowAlarmTrigger/get?id=` | 报警触发详情 |
+
+响应含最近触发观测字段：`lastFiredAtMs`、`lastRunId`、`lastError`。被报警触发
+引用的流程定义拒绝删除（`44013`）。
+
 ## 5. 错误码总表
 
 开放接口可能返回的错误码如下（完整列表见本节，其他内部错误码不会出现在开放接口中）：
@@ -2075,6 +2247,23 @@ GET /openApi/pushChannel/recentMessages?channelId=<通道主键>&limit=<条数>
 | `43008` | 200 | 目标设备协议不支持机器人动作 | 协议插件未声明 `Actions`；改用点位模式或更换插件 |
 | `43009` | 200 | 任务名称已存在 | 任务定义名称全局唯一，换一个名称 |
 | `43010` | 200 | 任务定义不存在 | `taskDefId` 不存在或已被删除 |
+| `43011` | 200 | 任务定义已被流程引用 | 先从流程定义中移除对该任务定义的引用 |
+| `44001` | 200 | 流程定义不存在 | `flowId` 不存在或已被删除 |
+| `44002` | 200 | 流程名称已存在 | 流程名称全局唯一，换一个名称 |
+| `44003` | 200 | 流程未启用 | 流程 `status=0`，启用后再执行 |
+| `44004` | 200 | 流程参数或定义不合法 | 按 msg 修正定义结构（步骤类型、循环引用等）或参数 |
+| `44005` | 200 | 流程步骤配置不合法 | 核对步骤引用的设备、点位写权限或机器人任务定义 |
+| `44006` | 200 | 流程执行记录不存在 | 核对执行 ID |
+| `44007` | 200 | 流程执行不存在或已结束 | 只有 `PENDING`/`RUNNING` 的流程执行可以取消 |
+| `44008` | 200 | 流程已被事件触发规则引用 | 先修改或删除引用该流程的触发规则 |
+| `44009` | 200 | 流程已被定时调度引用 | 先修改或删除引用该流程的定时调度 |
+| `44010` | 200 | 定时调度不存在 | 核对调度 ID |
+| `44011` | 200 | 定时调度名称已存在 | 调度名称全局唯一，换一个名称 |
+| `44012` | 200 | 定时调度参数不合法 | 按 msg 修正 cron 表达式、目标流程或参数 |
+| `44013` | 200 | 流程已被报警触发引用 | 先修改或删除引用该流程的报警触发 |
+| `44014` | 200 | 报警触发配置不存在 | 核对触发 ID |
+| `44015` | 200 | 报警触发配置名称已存在 | 触发名称全局唯一，换一个名称 |
+| `44016` | 200 | 报警触发配置不合法 | 按 msg 修正触发时机、过滤维度或参数 |
 | `10001` | 200 | 物模型/属性条目参数校验失败（逐条） | 按 `models[].errorMessage` 修正名称、枚举值、长度或数量上限 |
 | `41001` | 200 | 物模型名称已存在，或批次内 `code` 重复（逐条） | 模型名称全局唯一；换一个名称，或修正批次内重复的 `code` |
 | `41003` | 200 | 批次内属性标识符重复（逐条） | 同一批次内同一模型的 `identifier` 只能出现一次 |

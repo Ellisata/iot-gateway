@@ -21,6 +21,7 @@ import (
 	"iot-gateway/database/sqlite"
 	"iot-gateway/devicescan"
 	"iot-gateway/discovery"
+	"iot-gateway/flowengine"
 	"iot-gateway/metrics"
 	"iot-gateway/notify"
 	"iot-gateway/pluginhost"
@@ -83,7 +84,14 @@ type AppDependencies struct {
 	// BindDispatcher(ControlService) 延迟绑定，破 collector → sink → taskengine
 	// → ControlService → collector 的构造环。
 	TaskEngine *taskengine.Engine
-	// ControlService 控制下发服务。main 只用它给 TaskEngine 绑定下发器。
+	// RobotTaskService 机器人任务服务。main 只用它给 FlowEngine 绑定机器人任务执行器。
+	RobotTaskService *service.RobotTaskService
+	// FlowEngine 通用流程调度引擎（任务调度引擎）。写点与机器人任务能力由 main
+	// 通过 BindWriter / BindRobotTask 延迟绑定（破构造环）。
+	FlowEngine *flowengine.Engine
+	// FlowService 流程编排服务。main 只用它给 TriggerEngine 绑定流程发起能力。
+	FlowService *service.FlowService
+	// ControlService 控制下发服务。main 只用它给 TaskEngine / FlowEngine 绑定下发器。
 	ControlService *service.ControlService
 }
 
@@ -118,6 +126,13 @@ func InitializeApp() (*AppDependencies, func()) {
 		// service.RobotTaskEngine（创建/取消）。下发器在 main 里延迟绑定。
 		taskengine.NewEngine,
 		wire.Bind(new(service.RobotTaskEngine), new(*taskengine.Engine)),
+		// 通用流程调度引擎（任务调度引擎）：写点/机器人任务能力由 main 延迟绑定。
+		flowengine.NewEngine,
+		wire.Bind(new(service.FlowEngine), new(*flowengine.Engine)),
+		// 定时调度服务写后热加载入口（引擎立即重新加载 flow_schedule）。
+		wire.Bind(new(service.FlowScheduleReloader), new(*flowengine.Engine)),
+		// 报警触发配置写后热加载入口（引擎立即重新加载 flow_alarm_trigger）。
+		wire.Bind(new(service.FlowAlarmTriggerReloader), new(*flowengine.Engine)),
 		// 动作任务在创建时检查协议的 Actions 声明；执行能力仍以驱动实例为准。
 		wire.Bind(new(service.ActionCapability), new(*pluginhost.Manager)),
 		// 外部 MQTT 订阅管理器：订阅数据经映射转换后只投递到时序数据库通道。
@@ -162,7 +177,8 @@ func InitializeApp() (*AppDependencies, func()) {
 		// 必须与上面的 alarm.NewEngine / alarm.NewChannelMonitor 在同一次 wire.Build 中，
 		// 否则会生成两个 Dispatcher 实例：配置写入触发的 Refresh 打不到状态机所用的那个。
 		notify.NewDispatcher,
-		wire.Bind(new(alarm.NotifySink), new(*notify.Dispatcher)),
+		// 报警通知出口扇出：Webhook 通知器 + 流程报警触发（engine 只做非阻塞入队）。
+		NewAlarmNotifySink,
 
 		// 外部协议驱动（进程外插件）管理器。驱动集变化时调用采集引擎的
 		// Refresh 热加载，因此把 *collector.Engine 绑定为 Reloader。
@@ -211,11 +227,16 @@ func InitializeApp() (*AppDependencies, func()) {
 // 下游入队/落盘变慢时快照也不会滞后。
 func NewRecordSink(store *realtime.Store, recorder *metrics.Recorder,
 	triggerEngine *triggerrule.Engine, taskEngine *taskengine.Engine,
-	pushEngine *push.Engine) collector.RecordSink {
-	// 规则引擎与任务引擎都是纯内存判定/非阻塞入队，排在推送之前：
-	// 推送阻塞/丢弃不能拖慢事件检测与任务状态跟踪。
+	flowEngine *flowengine.Engine, pushEngine *push.Engine) collector.RecordSink {
+	// 规则引擎、任务引擎与流程引擎（wait_point 等待条件）都是纯内存判定/非阻塞
+	// 入队，排在推送之前：推送阻塞/丢弃不能拖慢事件检测、任务状态跟踪与流程等待。
 	// 计数器也排在推送之前：推送阻塞或丢弃时，采集吞吐仍然准确。
-	return collector.MultiSink{store, recorder, triggerEngine, taskEngine, pushEngine}
+	return collector.MultiSink{store, recorder, triggerEngine, taskEngine, flowEngine, pushEngine}
+}
+
+// NewAlarmNotifySink 把报警事件扇出到 Webhook 通知器与流程引擎（报警触发流程）。
+func NewAlarmNotifySink(d *notify.Dispatcher, e *flowengine.Engine) alarm.NotifySink {
+	return alarm.MultiSink{d, e}
 }
 
 // NewWorkerPool 从配置创建 Worker 池
@@ -258,6 +279,7 @@ func ProvideRouteOptions(
 	ctrl *controller.ControlController,
 	bkc *controller.BackupController,
 	rtc *controller.RobotTaskController,
+	fc *controller.FlowController,
 ) []router.RouteOption {
 	return []router.RouteOption{
 		router.WithUserRoutes(uc),
@@ -278,7 +300,7 @@ func ProvideRouteOptions(
 		router.WithAlarmWebhookFormRoutes(awfc),
 		router.WithLogFileRoutes(lc),
 		router.WithOpenApiSecretRoutes(oasc),
-		router.WithOpenApiRoutes(oass, oac, dsc, rtc),
+		router.WithOpenApiRoutes(oass, oac, dsc, rtc, fc),
 		router.WithGatewayRoutes(gc),
 		router.WithPluginRoutes(plc),
 		router.WithDeviceScanRoutes(dsc),
@@ -287,6 +309,7 @@ func ProvideRouteOptions(
 		router.WithControlRoutes(ctrl),
 		router.WithBackupRoutes(bkc),
 		router.WithRobotTaskRoutes(rtc),
+		router.WithFlowRoutes(fc),
 		// dsh（AI Agent）调用面：把上述领域路由再挂一遍到 /agentApi（**无鉴权，
 		// 出厂关闭**，由运行期开关 agentApi.enabled 控制）。
 		// 刻意放在最后 —— 它复用同一批 controller，与前面各 With* 无顺序依赖。

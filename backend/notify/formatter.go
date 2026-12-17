@@ -353,6 +353,8 @@ func targetTypeLabel(t string) string {
 		// 超限报警的目标主体同样是点位，标签复用「点位」—— 区别体现在标题前缀
 		// （【超限报警】）与正文（「点位 X 超限（45.2 > 上限 40）」）上。
 		return "点位"
+	case alarm.TypeFlow:
+		return "流程"
 	}
 	return t
 }
@@ -394,6 +396,8 @@ func alarmKindLabel(kind string) (string, bool) {
 		return "质量报警", true
 	case alarm.TypeThreshold, alarm.TypePointThreshold:
 		return "超限报警", true
+	case alarm.TypeFlowNotify, alarm.TypeFlow:
+		return "流程通知", true
 	}
 	return "", false
 }

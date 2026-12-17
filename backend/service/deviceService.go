@@ -262,6 +262,9 @@ func (s *DeviceService) DeleteDevice(ctx context.Context, id string) error {
 		if err := ensureDevicesNotReferencedByTriggerRules(tx, []string{id}); err != nil {
 			return err
 		}
+		if err := ensureDevicesNotReferencedByFlows(tx, []string{id}); err != nil {
+			return err
+		}
 		if err := ensureDevicesNotReferencedByPushChannels(tx, []string{id}); err != nil {
 			return err
 		}
@@ -309,6 +312,9 @@ func (s *DeviceService) BatchDeleteDevice(ctx context.Context, ids []string) (in
 		// 整批先查引用：只要有任意一台被规则引用就整批拒绝，不做"删一半"的
 		// 部分成功 —— 用户看到的是一次失败，库里的状态也必须是一次都没动。
 		if err := ensureDevicesNotReferencedByTriggerRules(tx, ids); err != nil {
+			return err
+		}
+		if err := ensureDevicesNotReferencedByFlows(tx, ids); err != nil {
 			return err
 		}
 		if err := ensureDevicesNotReferencedByPushChannels(tx, ids); err != nil {

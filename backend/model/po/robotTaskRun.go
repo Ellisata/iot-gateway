@@ -29,10 +29,10 @@ const (
 //   - 点位模式：CommandItems 下发命令点，StatusAddressID 判定完成；
 //   - 动作模式（ActionName 非空）：直接提交 driver.Actioner，按 GoalID 轮询。
 type RobotTaskRun struct {
-	ID         string `gorm:"primaryKey;column:id" json:"id"`
-	TaskDefID  string `gorm:"column:task_def_id;not null;default:''" json:"taskDefId"`
-	TaskName   string `gorm:"column:task_name;not null;default:''" json:"taskName"`
-	Status     string `gorm:"column:status;not null;default:PENDING" json:"status"`
+	ID        string `gorm:"primaryKey;column:id" json:"id"`
+	TaskDefID string `gorm:"column:task_def_id;not null;default:''" json:"taskDefId"`
+	TaskName  string `gorm:"column:task_name;not null;default:''" json:"taskName"`
+	Status    string `gorm:"column:status;not null;default:PENDING" json:"status"`
 
 	SourceDeviceID   string `gorm:"column:source_device_id;not null;default:''" json:"sourceDeviceId"`
 	TargetDeviceID   string `gorm:"column:target_device_id;not null" json:"targetDeviceId"`

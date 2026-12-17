@@ -188,6 +188,33 @@ var (
 	RobotTaskNameExistsEnum        = NewBusinessEnum("43009", "任务名称已存在", "err.robot_task_name_exists")
 	RobotTaskDefNotExistsEnum      = NewBusinessEnum("43010", "任务定义不存在", "err.robot_task_def_not_found")
 
+	// 流程编排（任务调度引擎）相关错误码（4400x 分段）
+	FlowDefNotExistsEnum           = NewBusinessEnum("44001", "流程定义不存在", "err.flow_def_not_found")
+	FlowNameExistsEnum             = NewBusinessEnum("44002", "流程名称已存在", "err.flow_name_exists")
+	FlowDefDisabledEnum            = NewBusinessEnum("44003", "流程未启用", "err.flow_def_disabled")
+	FlowInvalidEnum                = NewBusinessEnum("44004", "流程参数或定义不合法", "err.flow_invalid")
+	FlowStepInvalidEnum            = NewBusinessEnum("44005", "流程步骤配置不合法", "err.flow_step_invalid")
+	FlowRunNotExistsEnum           = NewBusinessEnum("44006", "流程执行记录不存在", "err.flow_run_not_found")
+	FlowRunNotActiveEnum           = NewBusinessEnum("44007", "流程执行不存在或已结束", "err.flow_run_not_active")
+	FlowInUseByTriggerRuleEnum     = NewBusinessEnum("44008", "流程已被事件触发规则引用，请先修改或删除相关规则", "err.flow_referenced_by_trigger_rule")
+	FlowInUseByScheduleEnum        = NewBusinessEnum("44009", "流程已被定时调度引用，请先修改或删除相关调度", "err.flow_referenced_by_schedule")
+	FlowScheduleNotExistsEnum      = NewBusinessEnum("44010", "定时调度不存在", "err.flow_schedule_not_found")
+	FlowScheduleNameExistsEnum     = NewBusinessEnum("44011", "定时调度名称已存在", "err.flow_schedule_name_exists")
+	FlowScheduleInvalidEnum        = NewBusinessEnum("44012", "定时调度参数不合法", "err.flow_schedule_invalid")
+	FlowInUseByAlarmTriggerEnum    = NewBusinessEnum("44013", "流程已被报警触发引用，请先修改或删除相关配置", "err.flow_referenced_by_alarm_trigger")
+	FlowAlarmTriggerNotExistsEnum  = NewBusinessEnum("44014", "报警触发配置不存在", "err.flow_alarm_trigger_not_found")
+	FlowAlarmTriggerNameExistsEnum = NewBusinessEnum("44015", "报警触发配置名称已存在", "err.flow_alarm_trigger_name_exists")
+	FlowAlarmTriggerInvalidEnum    = NewBusinessEnum("44016", "报警触发配置不合法", "err.flow_alarm_trigger_invalid")
+	FlowInUseBySubFlowEnum         = NewBusinessEnum("44017", "流程已被其他流程的子流程步骤引用，请先修改或删除相关流程", "err.flow_referenced_by_sub_flow")
+	FlowVersionConflictEnum        = NewBusinessEnum("44018", "流程定义已被其他人修改，请刷新后重试", "err.flow_version_conflict")
+	// 触发规则动作类型为 flow 时引用的流程不存在或未启用。
+	TriggerRuleFlowNotExistsEnum = NewBusinessEnum("40066", "触发规则引用的流程不存在或未启用", "err.trigger_rule_flow_not_found")
+	// 设备/点位被流程定义引用时拒绝删除（与事件触发规则引用保护同一口径）。
+	DeviceReferencedByFlowEnum        = NewBusinessEnum("40067", "设备已被流程引用，请先修改或删除相关流程", "err.device_referenced_by_flow")
+	DeviceAddressReferencedByFlowEnum = NewBusinessEnum("40068", "点位已被流程引用，请先修改或删除相关流程", "err.device_address_referenced_by_flow")
+	// 机器人任务定义被流程的 robot_task 步骤引用时拒绝删除。
+	RobotTaskInUseByFlowEnum = NewBusinessEnum("43011", "任务定义已被流程引用，请先修改或删除相关流程", "err.robot_task_in_use_by_flow")
+
 	// 物模型相关错误码（归属设备域，沿用 4000x 分段）
 	ThingModelExistsEnum            = NewBusinessEnum("41001", "物模型标识或名称已存在", "err.thing_model_exists")
 	ThingModelNotExistsEnum         = NewBusinessEnum("41002", "物模型不存在", "err.thing_model_not_found")

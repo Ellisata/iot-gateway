@@ -16,6 +16,7 @@ import (
 	"iot-gateway/database/sqlite"
 	"iot-gateway/devicescan"
 	"iot-gateway/discovery"
+	"iot-gateway/flowengine"
 	"iot-gateway/metrics"
 	"iot-gateway/notify"
 	"iot-gateway/pluginhost"
@@ -57,11 +58,13 @@ func InitializeApp() (*AppDependencies, func()) {
 	engine := push.NewEngineWithPolicy(db, config, manager)
 	triggerruleEngine := triggerrule.NewEngine(db, engine)
 	taskengineEngine := taskengine.NewEngine(db)
-	recordSink := NewRecordSink(store, recorder, triggerruleEngine, taskengineEngine, engine)
+	flowengineEngine := flowengine.NewEngine(db)
+	recordSink := NewRecordSink(store, recorder, triggerruleEngine, taskengineEngine, flowengineEngine, engine)
 	dispatcher := notify.NewDispatcher(db)
-	alarmEngine := alarm.NewEngine(db, dispatcher)
-	pointEngine := alarm.NewPointEngine(db, dispatcher)
-	thresholdEngine := alarm.NewThresholdEngine(db, dispatcher)
+	notifySink := NewAlarmNotifySink(dispatcher, flowengineEngine)
+	alarmEngine := alarm.NewEngine(db, notifySink)
+	pointEngine := alarm.NewPointEngine(db, notifySink)
+	thresholdEngine := alarm.NewThresholdEngine(db, notifySink)
 	collectorEngine := collector.NewEngine(db, workerPool, recordSink, alarmEngine, pointEngine, thresholdEngine)
 	alarmService := service.NewAlarmService(db)
 	deviceService := service.NewDeviceService(db, collectorEngine, alarmService)
@@ -120,9 +123,13 @@ func InitializeApp() (*AppDependencies, func()) {
 	backupController := controller.NewBackupController(backupService)
 	robotTaskService := service.NewRobotTaskService(db, taskengineEngine, pluginhostManager)
 	robotTaskController := controller.NewRobotTaskController(robotTaskService)
-	v := ProvideRouteOptions(manager, userController, deviceController, deviceAddressController, collectorGroupController, triggerRuleController, thingModelController, collectionController, realtimeController, protocolController, pushChannelController, pushChannelFormController, mqttSubscriptionController, pushController, alarmController, alarmWebhookController, alarmWebhookFormController, logFileController, openApiSecretController, openApiSecretService, openApiController, gatewayController, pluginController, deviceScanController, systemConfigController, dashboardController, controlController, backupController, robotTaskController)
+	flowService := service.NewFlowService(db, flowengineEngine)
+	flowScheduleService := service.NewFlowScheduleService(db, flowengineEngine)
+	flowAlarmTriggerService := service.NewFlowAlarmTriggerService(db, flowengineEngine)
+	flowController := controller.NewFlowController(flowService, flowScheduleService, flowAlarmTriggerService)
+	v := ProvideRouteOptions(manager, userController, deviceController, deviceAddressController, collectorGroupController, triggerRuleController, thingModelController, collectionController, realtimeController, protocolController, pushChannelController, pushChannelFormController, mqttSubscriptionController, pushController, alarmController, alarmWebhookController, alarmWebhookFormController, logFileController, openApiSecretController, openApiSecretService, openApiController, gatewayController, pluginController, deviceScanController, systemConfigController, dashboardController, controlController, backupController, robotTaskController, flowController)
 	ginEngine := router.SetupRouter(v)
-	channelMonitor := alarm.NewChannelMonitor(db, engine, dispatcher)
+	channelMonitor := alarm.NewChannelMonitor(db, engine, notifySink)
 	announcer := discovery.NewAnnouncerWithPolicy(config, serviceGatewayService, openApiSecretService, manager)
 	sampler := metrics.NewSampler(recorder, deviceService, collectionService, engine)
 	walCheckpointer := sqlite.NewWALCheckpointer(db)
@@ -142,6 +149,9 @@ func InitializeApp() (*AppDependencies, func()) {
 		WALCheckpointer:  walCheckpointer,
 		BackupManager:    backupManager,
 		TaskEngine:       taskengineEngine,
+		RobotTaskService: robotTaskService,
+		FlowEngine:       flowengineEngine,
+		FlowService:      flowService,
 		ControlService:   controlService,
 	}
 	return appDependencies, func() {
@@ -191,7 +201,14 @@ type AppDependencies struct {
 	// BindDispatcher(ControlService) 延迟绑定，破 collector → sink → taskengine
 	// → ControlService → collector 的构造环。
 	TaskEngine *taskengine.Engine
-	// ControlService 控制下发服务。main 只用它给 TaskEngine 绑定下发器。
+	// RobotTaskService 机器人任务服务。main 只用它给 FlowEngine 绑定机器人任务执行器。
+	RobotTaskService *service.RobotTaskService
+	// FlowEngine 通用流程调度引擎（任务调度引擎）。写点与机器人任务能力由 main
+	// 通过 BindWriter / BindRobotTask 延迟绑定（破构造环）。
+	FlowEngine *flowengine.Engine
+	// FlowService 流程编排服务。main 只用它给 TriggerEngine 绑定流程发起能力。
+	FlowService *service.FlowService
+	// ControlService 控制下发服务。main 只用它给 TaskEngine / FlowEngine 绑定下发器。
 	ControlService *service.ControlService
 }
 
@@ -201,9 +218,14 @@ type AppDependencies struct {
 // 下游入队/落盘变慢时快照也不会滞后。
 func NewRecordSink(store *realtime.Store, recorder *metrics.Recorder,
 	triggerEngine *triggerrule.Engine, taskEngine *taskengine.Engine,
-	pushEngine *push.Engine) collector.RecordSink {
+	flowEngine *flowengine.Engine, pushEngine *push.Engine) collector.RecordSink {
 
-	return collector.MultiSink{store, recorder, triggerEngine, taskEngine, pushEngine}
+	return collector.MultiSink{store, recorder, triggerEngine, taskEngine, flowEngine, pushEngine}
+}
+
+// NewAlarmNotifySink 把报警事件扇出到 Webhook 通知器与流程引擎（报警触发流程）。
+func NewAlarmNotifySink(d *notify.Dispatcher, e *flowengine.Engine) alarm.NotifySink {
+	return alarm.MultiSink{d, e}
 }
 
 // NewWorkerPool 从配置创建 Worker 池
@@ -245,6 +267,7 @@ func ProvideRouteOptions(
 	ctrl *controller.ControlController,
 	bkc *controller.BackupController,
 	rtc *controller.RobotTaskController,
+	fc *controller.FlowController,
 ) []router.RouteOption {
-	return []router.RouteOption{router.WithUserRoutes(uc), router.WithDeviceRoutes(dc), router.WithDeviceAddressRoutes(ac), router.WithCollectorGroupRoutes(cgc), router.WithTriggerRuleRoutes(trc), router.WithThingModelRoutes(tmc), router.WithCollectionRoutes(cc), router.WithRealtimeRoutes(rc), router.WithProtocolRoutes(pc), router.WithPushChannelRoutes(pc2), router.WithPushChannelFormRoutes(pcf), router.WithMqttSubscriptionRoutes(msc), router.WithPushRoutes(pus), router.WithAlarmRoutes(ac2), router.WithAlarmWebhookRoutes(awc), router.WithAlarmWebhookFormRoutes(awfc), router.WithLogFileRoutes(lc), router.WithOpenApiSecretRoutes(oasc), router.WithOpenApiRoutes(oass, oac, dsc, rtc), router.WithGatewayRoutes(gc), router.WithPluginRoutes(plc), router.WithDeviceScanRoutes(dsc), router.WithSystemConfigRoutes(scc), router.WithDashboardRoutes(dbc), router.WithControlRoutes(ctrl), router.WithBackupRoutes(bkc), router.WithRobotTaskRoutes(rtc), router.WithAgentApiRoutes(rcfg, dc, ac, cgc, trc, tmc, cc, rc, pc, pc2, pcf, msc, pus, ac2, awc, awfc, lc, oasc, gc, plc, dsc, scc, dbc, ctrl)}
+	return []router.RouteOption{router.WithUserRoutes(uc), router.WithDeviceRoutes(dc), router.WithDeviceAddressRoutes(ac), router.WithCollectorGroupRoutes(cgc), router.WithTriggerRuleRoutes(trc), router.WithThingModelRoutes(tmc), router.WithCollectionRoutes(cc), router.WithRealtimeRoutes(rc), router.WithProtocolRoutes(pc), router.WithPushChannelRoutes(pc2), router.WithPushChannelFormRoutes(pcf), router.WithMqttSubscriptionRoutes(msc), router.WithPushRoutes(pus), router.WithAlarmRoutes(ac2), router.WithAlarmWebhookRoutes(awc), router.WithAlarmWebhookFormRoutes(awfc), router.WithLogFileRoutes(lc), router.WithOpenApiSecretRoutes(oasc), router.WithOpenApiRoutes(oass, oac, dsc, rtc, fc), router.WithGatewayRoutes(gc), router.WithPluginRoutes(plc), router.WithDeviceScanRoutes(dsc), router.WithSystemConfigRoutes(scc), router.WithDashboardRoutes(dbc), router.WithControlRoutes(ctrl), router.WithBackupRoutes(bkc), router.WithRobotTaskRoutes(rtc), router.WithFlowRoutes(fc), router.WithAgentApiRoutes(rcfg, dc, ac, cgc, trc, tmc, cc, rc, pc, pc2, pcf, msc, pus, ac2, awc, awfc, lc, oasc, gc, plc, dsc, scc, dbc, ctrl)}
 }

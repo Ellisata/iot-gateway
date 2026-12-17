@@ -42,7 +42,7 @@ func newRobotTaskServiceDB(t *testing.T) *gorm.DB {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	if err := db.AutoMigrate(&po.Device{}, &po.DeviceAddress{}, &po.IotProtocol{},
-		&po.RobotTaskDef{}, &po.RobotTaskRun{}, &po.RobotTaskEvent{}); err != nil {
+		&po.RobotTaskDef{}, &po.RobotTaskRun{}, &po.RobotTaskEvent{}, &po.FlowDef{}); err != nil {
 		t.Fatalf("AutoMigrate: %v", err)
 	}
 	if err := db.Create(&po.IotProtocol{ID: "proto-1", Name: "ROS.TEST"}).Error; err != nil {
@@ -152,7 +152,8 @@ func TestCreateRobotTaskDefAcceptsPointNames(t *testing.T) {
 	}
 }
 
-func TestCreateRobotTaskDefRejectsDuplicateName(t *testing.T) {	db := newRobotTaskServiceDB(t)
+func TestCreateRobotTaskDefRejectsDuplicateName(t *testing.T) {
+	db := newRobotTaskServiceDB(t)
 	svc := NewRobotTaskService(db, &fakeRobotTaskEngine{}, nil)
 
 	if _, err := svc.CreateDef(context.Background(), newDefRequest("state-1")); err != nil {

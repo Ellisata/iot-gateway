@@ -144,7 +144,7 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 
-const STATUSES = ['success', 'offline', 'timeout', 'read_failed', 'push_failed', 'dropped']
+const STATUSES = ['success', 'offline', 'timeout', 'read_failed', 'push_failed', 'dropped', 'action_failed']
 
 const loading = ref(false)
 const tableData = ref([])
@@ -235,6 +235,7 @@ function statusLabel(s) {
     read_failed: 'triggerRuleRecord.statusReadFailed',
     push_failed: 'triggerRuleRecord.statusPushFailed',
     dropped: 'triggerRuleRecord.statusDropped',
+    action_failed: 'triggerRuleRecord.statusActionFailed',
   }[s]
   return key ? t(key) : s
 }

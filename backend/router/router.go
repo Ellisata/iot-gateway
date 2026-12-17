@@ -162,9 +162,10 @@ func WithOpenApiSecretRoutes(oasc *controller.OpenApiSecretController) RouteOpti
 
 // WithOpenApiRoutes 开放接口路由选项（X-Api-Key 密钥鉴权，不走 JWT）
 func WithOpenApiRoutes(oass *service.OpenApiSecretService, oac *controller.OpenApiController,
-	dsc *controller.DeviceScanController, rtc *controller.RobotTaskController) RouteOption {
+	dsc *controller.DeviceScanController, rtc *controller.RobotTaskController,
+	fc *controller.FlowController) RouteOption {
 	return func(r *gin.Engine) {
-		OpenApiRoutes(r, oass, oac, dsc, rtc)
+		OpenApiRoutes(r, oass, oac, dsc, rtc, fc)
 	}
 }
 
@@ -235,6 +236,13 @@ func WithTriggerRuleRoutes(trc *controller.TriggerRuleController) RouteOption {
 func WithRobotTaskRoutes(rtc *controller.RobotTaskController) RouteOption {
 	return func(r *gin.Engine) {
 		RobotTaskRoutes(r, rtc)
+	}
+}
+
+// WithFlowRoutes 流程编排（任务调度引擎）模块路由选项
+func WithFlowRoutes(fc *controller.FlowController) RouteOption {
+	return func(r *gin.Engine) {
+		FlowRoutes(r, fc)
 	}
 }
 

@@ -103,15 +103,67 @@ const routes = [
         // 机器人任务定义：可复用配置的 CRUD，保存后在列表里执行。
         path: 'robot-task/def',
         name: 'GatewayRobotTaskDef',
-        component: () => import('@/views/industrial/robot-task-def/IndexView.vue'),
+        component: () => import('@/views/robot-task/robot-task-def/IndexView.vue'),
         meta: { titleKey: 'menu.robotTaskDef', icon: 'Cpu' },
       },
       {
         // 机器人任务执行记录：每次执行对定义参数做快照并跟踪生命周期。
         path: 'robot-task/run',
         name: 'GatewayRobotTaskRun',
-        component: () => import('@/views/industrial/robot-task-run/IndexView.vue'),
+        component: () => import('@/views/robot-task/robot-task-run/IndexView.vue'),
         meta: { titleKey: 'menu.robotTaskRun', icon: 'List' },
+      },
+      {
+        // 流程定义（任务调度引擎）：步骤编排 + 失败分支，保存后在列表里执行。
+        path: 'robot-task/flow-def',
+        name: 'GatewayFlowDef',
+        component: () => import('@/views/robot-task/flow-def/IndexView.vue'),
+        meta: { titleKey: 'menu.flowDef', icon: 'TopologyStar' },
+      },
+      {
+        // 流程编辑器（新建）：步骤编排 + DAG 画布需要完整页面空间，从列表页跳转进入。
+        path: 'robot-task/flow-def/create',
+        name: 'GatewayFlowDefCreate',
+        component: () => import('@/views/robot-task/flow-def/FlowEditorView.vue'),
+        meta: {
+          titleKey: 'flowDef.addTitle',
+          parentTitleKey: 'menu.flowDef',
+          parentName: 'GatewayFlowDef',
+          hidden: true,
+        },
+      },
+      {
+        // 流程编辑器（编辑）：与新建共用 FlowEditorView，按路由参数 id 加载定义。
+        path: 'robot-task/flow-def/:id/edit',
+        name: 'GatewayFlowDefEdit',
+        component: () => import('@/views/robot-task/flow-def/FlowEditorView.vue'),
+        meta: {
+          titleKey: 'flowDef.editTitle',
+          parentTitleKey: 'menu.flowDef',
+          parentName: 'GatewayFlowDef',
+          hidden: true,
+        },
+      },
+      {
+        // 流程执行记录：每次执行对流程定义做快照并逐步推进。
+        path: 'robot-task/flow-run',
+        name: 'GatewayFlowRun',
+        component: () => import('@/views/robot-task/flow-run/IndexView.vue'),
+        meta: { titleKey: 'menu.flowRun', icon: 'History' },
+      },
+      {
+        // 流程定时调度：按 cron 表达式周期性拉起流程执行。
+        path: 'robot-task/flow-schedule',
+        name: 'GatewayFlowSchedule',
+        component: () => import('@/views/robot-task/flow-schedule/IndexView.vue'),
+        meta: { titleKey: 'menu.flowSchedule', icon: 'Clock' },
+      },
+      {
+        // 流程报警触发：报警事件发生时按过滤条件拉起流程执行。
+        path: 'robot-task/flow-alarm-trigger',
+        name: 'GatewayFlowAlarmTrigger',
+        component: () => import('@/views/robot-task/flow-alarm-trigger/IndexView.vue'),
+        meta: { titleKey: 'menu.flowAlarmTrigger', icon: 'Bell' },
       },
       {
         path: 'industrial/trigger-rule-record',

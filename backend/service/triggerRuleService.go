@@ -123,6 +123,11 @@ func triggerRuleCodeImmutableErr() error {
 		enums.TriggerRuleCodeImmutableEnum.GetMessage(), enums.TriggerRuleCodeImmutableEnum.GetMsgKey())
 }
 
+func triggerRuleFlowNotExistsErr() error {
+	return appError.NewAppErrorCtx(enums.TriggerRuleFlowNotExistsEnum.GetCode(),
+		enums.TriggerRuleFlowNotExistsEnum.GetMessage(), enums.TriggerRuleFlowNotExistsEnum.GetMsgKey())
+}
+
 // normalizedTriggerRule 校验通过后的规范值。
 type normalizedTriggerRule struct {
 	code        string
@@ -130,6 +135,8 @@ type normalizedTriggerRule struct {
 	description string
 	status      int
 
+	actionType     string
+	flowID         string
 	actionDeviceID string
 	actionIDsJSON  string
 
@@ -154,6 +161,8 @@ func (s *TriggerRuleService) CreateTriggerRule(ctx context.Context, req *dto.Cre
 		Name:             n.name,
 		Description:      n.description,
 		Status:           n.status,
+		ActionType:       n.actionType,
+		FlowID:           n.flowID,
 		ActionDeviceID:   n.actionDeviceID,
 		ActionAddressIDs: n.actionIDsJSON,
 		TargetChannelID:  n.targetChannelID,
@@ -199,6 +208,8 @@ func (s *TriggerRuleService) UpdateTriggerRule(ctx context.Context, req *dto.Upd
 		"name":               n.name,
 		"description":        n.description,
 		"status":             n.status,
+		"action_type":        n.actionType,
+		"flow_id":            n.flowID,
 		"action_device_id":   n.actionDeviceID,
 		"action_address_ids": n.actionIDsJSON,
 		"target_channel_id":  n.targetChannelID,
@@ -294,47 +305,87 @@ func (s *TriggerRuleService) validateConfig(ctx context.Context, db *gorm.DB,
 		return nil, triggerRuleExistsErr()
 	}
 
-	var device po.Device
-	if err := db.Where("id = ?", cfg.ActionDeviceID).First(&device).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	// 动作类型分支：push_channel 校验动作设备/点位/通道；flow 校验流程定义。
+	actionType := strings.TrimSpace(cfg.ActionType)
+	if actionType == "" {
+		actionType = po.TriggerActionPushChannel
+	}
+	var (
+		actionDeviceID  string
+		actionIDsJSON   = "[]"
+		targetChannelID string
+		flowID          string
+	)
+	switch actionType {
+	case po.TriggerActionPushChannel:
+		var device po.Device
+		if err := db.Where("id = ?", cfg.ActionDeviceID).First(&device).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, triggerRuleDeviceNotExistsErr()
+			}
+			return nil, err
+		}
+		if device.Status != 1 {
 			return nil, triggerRuleDeviceNotExistsErr()
 		}
-		return nil, err
-	}
-	if device.Status != 1 {
-		return nil, triggerRuleDeviceNotExistsErr()
-	}
 
-	actionIDs, err := normalizeIDList(cfg.ActionAddressIDs, triggerRuleMaxAction)
-	if err != nil {
-		return nil, err
-	}
-	actionAddrs, err := s.loadAddresses(ctx, db, actionIDs)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range actionIDs {
-		a, ok := actionAddrs[id]
-		if !ok || a.Status != 1 {
-			return nil, triggerRuleAddressNotFoundErr()
+		actionIDs, err := normalizeIDList(cfg.ActionAddressIDs, triggerRuleMaxAction)
+		if err != nil {
+			return nil, err
 		}
-		if a.DeviceID != cfg.ActionDeviceID {
-			return nil, triggerRuleActionDeviceMismatchErr()
+		actionAddrs, err := s.loadAddresses(ctx, db, actionIDs)
+		if err != nil {
+			return nil, err
 		}
-		if !strings.Contains(strings.ToUpper(a.RwPermission), "R") {
-			return nil, triggerRuleActionNotReadableErr()
+		for _, id := range actionIDs {
+			a, ok := actionAddrs[id]
+			if !ok || a.Status != 1 {
+				return nil, triggerRuleAddressNotFoundErr()
+			}
+			if a.DeviceID != cfg.ActionDeviceID {
+				return nil, triggerRuleActionDeviceMismatchErr()
+			}
+			if !strings.Contains(strings.ToUpper(a.RwPermission), "R") {
+				return nil, triggerRuleActionNotReadableErr()
+			}
 		}
-	}
 
-	var channel po.PushChannel
-	if err := db.Where("id = ?", cfg.TargetChannelID).First(&channel).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		var channel po.PushChannel
+		if err := db.Where("id = ?", cfg.TargetChannelID).First(&channel).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, triggerRuleChannelNotExistsErr()
+			}
+			return nil, err
+		}
+		if channel.Status != 1 {
 			return nil, triggerRuleChannelNotExistsErr()
 		}
-		return nil, err
-	}
-	if channel.Status != 1 {
-		return nil, triggerRuleChannelNotExistsErr()
+		actionJSON, err := json.Marshal(actionIDs)
+		if err != nil {
+			return nil, err
+		}
+		actionDeviceID = cfg.ActionDeviceID
+		actionIDsJSON = string(actionJSON)
+		targetChannelID = cfg.TargetChannelID
+
+	case po.TriggerActionFlow:
+		flowID = strings.TrimSpace(cfg.FlowID)
+		if flowID == "" {
+			return nil, triggerRuleConditionInvalidErr("动作类型为流程时必须指定 flowId")
+		}
+		var flow po.FlowDef
+		if err := db.Where("id = ?", flowID).First(&flow).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, triggerRuleFlowNotExistsErr()
+			}
+			return nil, err
+		}
+		if flow.Status != 1 {
+			return nil, triggerRuleFlowNotExistsErr()
+		}
+
+	default:
+		return nil, triggerRuleConditionInvalidErr("动作类型不合法（支持 push_channel / flow）")
 	}
 
 	conds, err := triggerrule.ParseConditions(cfg.ConditionsJSON)
@@ -363,10 +414,6 @@ func (s *TriggerRuleService) validateConfig(ctx context.Context, db *gorm.DB,
 		status = *cfg.Status
 	}
 
-	actionJSON, err := json.Marshal(actionIDs)
-	if err != nil {
-		return nil, err
-	}
 	condJSON, err := json.Marshal(conds)
 	if err != nil {
 		return nil, err
@@ -377,9 +424,11 @@ func (s *TriggerRuleService) validateConfig(ctx context.Context, db *gorm.DB,
 		name:            name,
 		description:     cfg.Description,
 		status:          status,
-		actionDeviceID:  cfg.ActionDeviceID,
-		actionIDsJSON:   string(actionJSON),
-		targetChannelID: cfg.TargetChannelID,
+		actionType:      actionType,
+		flowID:          flowID,
+		actionDeviceID:  actionDeviceID,
+		actionIDsJSON:   actionIDsJSON,
+		targetChannelID: targetChannelID,
 		conditionsJSON:  string(condJSON),
 		cooldownMs:      cooldown,
 		timeoutMs:       timeout,
@@ -738,8 +787,10 @@ func (s *TriggerRuleService) RecentTriggers(ctx context.Context, ruleID string,
 
 	channelIDs := make([]string, 0, len(events))
 	deviceIDs := make([]string, 0, len(events))
+	flowIDs := make([]string, 0, len(events))
 	seenChannel := make(map[string]struct{}, len(events))
 	seenDevice := make(map[string]struct{}, len(events))
+	seenFlow := make(map[string]struct{}, len(events))
 	for _, ev := range events {
 		if ev.ChannelID != "" {
 			if _, ok := seenChannel[ev.ChannelID]; !ok {
@@ -751,6 +802,22 @@ func (s *TriggerRuleService) RecentTriggers(ctx context.Context, ruleID string,
 			if _, ok := seenDevice[ev.ActionDeviceID]; !ok {
 				seenDevice[ev.ActionDeviceID] = struct{}{}
 				deviceIDs = append(deviceIDs, ev.ActionDeviceID)
+			}
+		}
+		if ev.FlowID != "" {
+			if _, ok := seenFlow[ev.FlowID]; !ok {
+				seenFlow[ev.FlowID] = struct{}{}
+				flowIDs = append(flowIDs, ev.FlowID)
+			}
+		}
+	}
+	flowNames := make(map[string]string, len(flowIDs))
+	if len(flowIDs) > 0 {
+		var flows []po.FlowDef
+		if err := s.sqliteDB.WithContext(ctx).Select("id", "name").
+			Where("id IN ?", flowIDs).Find(&flows).Error; err == nil {
+			for _, f := range flows {
+				flowNames[f.ID] = f.Name
 			}
 		}
 	}
@@ -777,6 +844,10 @@ func (s *TriggerRuleService) RecentTriggers(ctx context.Context, ruleID string,
 
 	out = make([]vo.TriggerRecentVO, 0, len(events))
 	for _, ev := range events {
+		actionType := ev.ActionType
+		if actionType == "" {
+			actionType = po.TriggerActionPushChannel
+		}
 		item := vo.TriggerRecentVO{
 			Seq:              ev.Seq,
 			TriggerID:        ev.TriggerID,
@@ -790,6 +861,9 @@ func (s *TriggerRuleService) RecentTriggers(ctx context.Context, ruleID string,
 			ActionDeviceName: deviceNames[ev.ActionDeviceID],
 			ChannelID:        ev.ChannelID,
 			ChannelName:      channelNames[ev.ChannelID],
+			ActionType:       actionType,
+			FlowID:           ev.FlowID,
+			FlowName:         flowNames[ev.FlowID],
 			Records:          make([]vo.TriggerRecentRecordVO, 0, len(ev.Records)),
 		}
 		if !ev.FiredAt.IsZero() {
@@ -819,11 +893,19 @@ func (s *TriggerRuleService) enrichTriggerRuleVOs(ctx context.Context, rules []p
 
 	channelIDs := make([]string, 0)
 	seenChannel := make(map[string]struct{})
+	flowIDs := make([]string, 0)
+	seenFlow := make(map[string]struct{})
 	allAddrIDs := make(map[string]struct{})
 	for _, r := range rules {
 		if _, ok := seenChannel[r.TargetChannelID]; !ok && r.TargetChannelID != "" {
 			seenChannel[r.TargetChannelID] = struct{}{}
 			channelIDs = append(channelIDs, r.TargetChannelID)
+		}
+		if r.FlowID != "" {
+			if _, ok := seenFlow[r.FlowID]; !ok {
+				seenFlow[r.FlowID] = struct{}{}
+				flowIDs = append(flowIDs, r.FlowID)
+			}
 		}
 		var actionIDs []string
 		_ = json.Unmarshal([]byte(r.ActionAddressIDs), &actionIDs)
@@ -862,6 +944,16 @@ func (s *TriggerRuleService) enrichTriggerRuleVOs(ctx context.Context, rules []p
 		}
 		for _, c := range channels {
 			channelNames[c.ID] = c.Name
+		}
+	}
+	flowNames := make(map[string]string, len(flowIDs))
+	if len(flowIDs) > 0 {
+		var flows []po.FlowDef
+		if err := db.Select("id", "name").Where("id IN ?", flowIDs).Find(&flows).Error; err != nil {
+			return nil, err
+		}
+		for _, f := range flows {
+			flowNames[f.ID] = f.Name
 		}
 	}
 
@@ -912,12 +1004,19 @@ func (s *TriggerRuleService) enrichTriggerRuleVOs(ctx context.Context, rules []p
 			condRaw = []byte(r.ConditionsJSON)
 		}
 
+		actionType := strings.TrimSpace(r.ActionType)
+		if actionType == "" {
+			actionType = po.TriggerActionPushChannel
+		}
 		out[i] = vo.TriggerRuleVO{
 			ID:                 r.ID,
 			Code:               r.Code,
 			Name:               r.Name,
 			Description:        r.Description,
 			Status:             r.Status,
+			ActionType:         actionType,
+			FlowID:             r.FlowID,
+			FlowName:           flowNames[r.FlowID],
 			ActionDeviceID:     r.ActionDeviceID,
 			ActionDeviceName:   devices[r.ActionDeviceID].Name,
 			ActionAddressIDs:   actionIDs,

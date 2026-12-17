@@ -86,19 +86,32 @@
         </header>
         <div class="tr-card-body">
           <div class="tr-grid">
-            <el-form-item :label="t('triggerRule.actionDevice')" required>
+            <el-form-item :label="t('triggerRule.actionType')" required class="tr-span-2">
+              <el-radio-group v-model="form.actionType" @change="onActionTypeChange">
+                <el-radio value="push_channel">{{ t('triggerRule.actionTypePush') }}</el-radio>
+                <el-radio value="flow">{{ t('triggerRule.actionTypeFlow') }}</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item v-if="form.actionType === 'flow'" :label="t('triggerRule.flow')" required class="tr-span-2">
+              <el-select v-model="form.flowId" filterable style="width: 100%"
+                :placeholder="t('triggerRule.flowPlaceholder')">
+                <el-option v-for="f in flows" :key="f.id" :label="f.name" :value="f.id" />
+              </el-select>
+              <div class="tr-field-hint is-block">{{ t('triggerRule.flowHint') }}</div>
+            </el-form-item>
+            <el-form-item v-if="form.actionType === 'push_channel'" :label="t('triggerRule.actionDevice')" required>
               <el-select v-model="form.actionDeviceId" filterable style="width: 100%"
                 :placeholder="t('triggerRule.actionDevicePlaceholder')" @change="onActionDeviceChange">
                 <el-option v-for="d in devices" :key="d.id" :label="d.name" :value="d.id" />
               </el-select>
             </el-form-item>
-            <el-form-item :label="t('triggerRule.targetChannel')" required>
+            <el-form-item v-if="form.actionType === 'push_channel'" :label="t('triggerRule.targetChannel')" required>
               <el-select v-model="form.targetChannelId" filterable style="width: 100%"
                 :placeholder="t('triggerRule.targetChannelPlaceholder')">
                 <el-option v-for="c in channels" :key="c.id" :label="channelLabel(c)" :value="c.id" />
               </el-select>
             </el-form-item>
-            <el-form-item :label="t('triggerRule.actionAddresses')" required class="tr-span-2">
+            <el-form-item v-if="form.actionType === 'push_channel'" :label="t('triggerRule.actionAddresses')" required class="tr-span-2">
               <el-select v-model="form.actionAddressIds" multiple filterable style="width: 100%"
                 :placeholder="t('triggerRule.actionAddressesPlaceholder')" :disabled="!form.actionDeviceId">
                 <el-option v-for="a in actionAddressOptions" :key="a.id" :label="addressLabel(a)" :value="a.id" />
@@ -241,6 +254,7 @@ import { getDeviceObjectList } from '@/api/modules/deviceObject'
 import { getDeviceAddressList } from '@/api/modules/deviceAddress'
 import { getChannelList } from '@/api/modules/pushChannel'
 import { getDataTypes } from '@/api/modules/protocol'
+import { pageFlowDefs } from '@/api/modules/flow'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -278,6 +292,7 @@ const isEdit = computed(() => !!props.ruleId)
 
 const devices = ref([])
 const channels = ref([])
+const flows = ref([])
 const addressCache = reactive({})
 const kindCache = reactive({})
 const loadedDevices = reactive({})
@@ -309,6 +324,8 @@ const form = reactive({
   name: '',
   description: '',
   status: 1,
+  actionType: 'push_channel',
+  flowId: '',
   actionDeviceId: '',
   actionAddressIds: [],
   targetChannelId: '',
@@ -341,12 +358,22 @@ function operatorsFor(cond) {
 }
 
 async function loadOptions() {
-  const [devRes, chRes] = await Promise.all([
+  const [devRes, chRes, flowRes] = await Promise.all([
     getDeviceObjectList({ page: 1, size: 100 }),
     getChannelList({ page: 1, size: 100 }),
+    pageFlowDefs({ page: 1, size: 100, status: 1 }),
   ])
   devices.value = (devRes?.records ?? []).filter((d) => d.status === 1)
   channels.value = (chRes?.records ?? []).filter((c) => c.status === 1)
+  flows.value = (flowRes?.records ?? []).filter((f) => f.status === 1)
+}
+
+function onActionTypeChange() {
+  if (form.actionType !== 'push_channel') {
+    form.actionDeviceId = ''
+    form.actionAddressIds = []
+    form.targetChannelId = ''
+  }
 }
 
 async function ensureAddresses(deviceId) {
@@ -458,6 +485,8 @@ function reset() {
   form.name = ''
   form.description = ''
   form.status = 1
+  form.actionType = 'push_channel'
+  form.flowId = ''
   form.actionDeviceId = ''
   form.actionAddressIds = []
   form.targetChannelId = ''
@@ -475,17 +504,24 @@ function conditionValues(cond) {
 }
 
 function validate() {
-  if (!form.actionDeviceId) {
-    ElMessage.warning(t('triggerRule.actionDeviceRequired'))
-    return false
-  }
-  if (!form.actionAddressIds.length) {
-    ElMessage.warning(t('triggerRule.actionAddressesRequired'))
-    return false
-  }
-  if (!form.targetChannelId) {
-    ElMessage.warning(t('triggerRule.targetChannelRequired'))
-    return false
+  if (form.actionType === 'flow') {
+    if (!form.flowId) {
+      ElMessage.warning(t('triggerRule.flowRequired'))
+      return false
+    }
+  } else {
+    if (!form.actionDeviceId) {
+      ElMessage.warning(t('triggerRule.actionDeviceRequired'))
+      return false
+    }
+    if (!form.actionAddressIds.length) {
+      ElMessage.warning(t('triggerRule.actionAddressesRequired'))
+      return false
+    }
+    if (!form.targetChannelId) {
+      ElMessage.warning(t('triggerRule.targetChannelRequired'))
+      return false
+    }
   }
   if (!form.groups.length) {
     ElMessage.warning(t('triggerRule.conditionRequired'))
@@ -528,9 +564,11 @@ function buildPayload() {
     name: form.name.trim(),
     description: form.description.trim(),
     status: form.status,
-    actionDeviceId: form.actionDeviceId,
-    actionAddressIds: form.actionAddressIds,
-    targetChannelId: form.targetChannelId,
+    actionType: form.actionType,
+    flowId: form.actionType === 'flow' ? form.flowId : '',
+    actionDeviceId: form.actionType === 'flow' ? '' : form.actionDeviceId,
+    actionAddressIds: form.actionType === 'flow' ? [] : form.actionAddressIds,
+    targetChannelId: form.actionType === 'flow' ? '' : form.targetChannelId,
     cooldownMs: form.cooldownMs,
     timeoutMs: form.timeoutMs,
     conditionsJson: {
@@ -579,6 +617,8 @@ async function loadRule() {
   form.name = rule.name
   form.description = rule.description || ''
   form.status = rule.status
+  form.actionType = rule.actionType || 'push_channel'
+  form.flowId = rule.flowId || ''
   form.actionDeviceId = rule.actionDeviceId
   form.actionAddressIds = rule.actionAddressIds || []
   form.targetChannelId = rule.targetChannelId

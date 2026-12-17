@@ -72,6 +72,7 @@ func newTestEngineWithReader(cfg runtimecfg.Reader) *gin.Engine {
 		(*controller.ControlController)(nil),
 		(*controller.BackupController)(nil),
 		(*controller.RobotTaskController)(nil),
+		(*controller.FlowController)(nil),
 	))
 }
 
@@ -100,6 +101,12 @@ func registeredRoutes(e *gin.Engine) map[string]bool {
 //     机器人任务只允许管理员 JWT 或开放接口（X-Api-Key）调用。只读的定义/执行
 //     列表与事件也一并排除，避免把设备、操作人与任务参数暴露给任何能访问端口的
 //     主机。
+//   - /flowDef/* 与 /flowRun/* 整组**刻意**不镜像：执行流程同样会写点位/下发
+//     机器人任务，与 robotTask 同级风险；理由与排除范围同上。
+//   - /flowSchedule/* 整组**刻意**不镜像：定时调度会按计划自动拉起流程执行，
+//     与 flow 同级风险；理由与排除范围同上。
+//   - /flowAlarmTrigger/* 整组**刻意**不镜像：报警触发同样会自动拉起流程执行，
+//     与 flow 同级风险；理由与排除范围同上。
 //
 // 注意 /openApiSecret/* 不在此列 —— 它以 /openApiSecret 开头，不是 /openApi/ 分段，
 // 属于内部接口，应当在 /agentApi 下有镜像。
@@ -110,6 +117,10 @@ func isMirroredElsewhere(path string) bool {
 		strings.HasPrefix(path, "/backup/") ||
 		strings.HasPrefix(path, "/robotTaskDef/") ||
 		strings.HasPrefix(path, "/robotTaskRun/") ||
+		strings.HasPrefix(path, "/flowDef/") ||
+		strings.HasPrefix(path, "/flowRun/") ||
+		strings.HasPrefix(path, "/flowSchedule/") ||
+		strings.HasPrefix(path, "/flowAlarmTrigger/") ||
 		isUserAccountPath(path)
 }
 

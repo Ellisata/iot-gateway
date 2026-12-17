@@ -39,6 +39,8 @@ type RecentTrigger struct {
 	Error          string
 	ActionDeviceID string
 	ChannelID      string
+	ActionType     string
+	FlowID         string
 	Records        []RecentActionRecord
 }
 
@@ -128,6 +130,8 @@ func (e *Engine) recordRecent(j job, status string, durationMs int, errText stri
 		Error:          errText,
 		ActionDeviceID: j.actionDeviceID,
 		ChannelID:      j.targetChannelID,
+		ActionType:     j.actionType,
+		FlowID:         j.flowID,
 	}
 	if len(records) > 0 {
 		ev.Records = make([]RecentActionRecord, 0, len(records))

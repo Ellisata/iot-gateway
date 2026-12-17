@@ -611,6 +611,9 @@ func (s *OpenApiConfigService) replaceDeviceStructure(tx *gorm.DB, deviceID stri
 		if err := ensureAddressesNotReferencedByTriggerRules(tx, deleteIDs); err != nil {
 			return nil, err
 		}
+		if err := ensureAddressesNotReferencedByFlows(tx, deleteIDs); err != nil {
+			return nil, err
+		}
 		if err := tx.Where("device_id = ? AND id IN ?", deviceID, deleteIDs).
 			Delete(&po.DeviceAddress{}).Error; err != nil {
 			return nil, err

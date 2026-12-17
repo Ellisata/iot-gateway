@@ -5,6 +5,7 @@ package notify
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"net/http"
 	"time"
 
+	"iot-gateway/alarm"
 	"iot-gateway/logger"
+	"iot-gateway/model/po"
 )
 
 const (
@@ -157,11 +160,19 @@ func newSender(timeout time.Duration) *sender {
 
 // send 执行一次投递，返回带失败性质的错误。
 func (s *sender) send(req *Request) error {
+	return s.sendCtx(context.Background(), req)
+}
+
+// sendCtx 同 send，但支持 context 取消/截止时间（流程 notify 步骤使用）。
+func (s *sender) sendCtx(ctx context.Context, req *Request) error {
 	if req == nil {
 		return &sendError{kind: FailurePermanent, err: errors.New("nil request")}
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
-	httpReq, err := http.NewRequest(req.Method, req.URL, bytes.NewReader(req.Body))
+	httpReq, err := http.NewRequestWithContext(ctx, req.Method, req.URL, bytes.NewReader(req.Body))
 	if err != nil {
 		return &sendError{kind: FailurePermanent, err: err}
 	}
@@ -199,4 +210,23 @@ func truncateForLog(s string) string {
 		return s
 	}
 	return string(runes[:maxLogRunes]) + "…"
+}
+
+// SendOnceContext 同 SendOnce，但支持 context 取消/截止时间。
+//
+// 供流程 notify 步骤等需要同步结果、自行决定失败分支的调用方使用；
+// 报警通知仍走 Dispatcher 的异步队列与指数退避重试。
+func SendOnceContext(ctx context.Context, cfg *po.AlarmWebhook, ev alarm.Event) error {
+	if cfg == nil {
+		return errors.New("nil webhook config")
+	}
+	formatter, err := NewFormatter(cfg)
+	if err != nil {
+		return err
+	}
+	req, err := formatter.Format(ev)
+	if err != nil {
+		return err
+	}
+	return newSender(0).sendCtx(ctx, req)
 }

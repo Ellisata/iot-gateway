@@ -34,4 +34,5 @@ var ControllerProviderSet = wire.NewSet(
 	NewControlController,
 	NewBackupController,
 	NewRobotTaskController,
+	NewFlowController,
 )

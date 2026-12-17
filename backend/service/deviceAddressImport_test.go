@@ -22,6 +22,7 @@ import (
 //
 // trigger_rule 也建出来：删除设备前会检查触发规则引用（见
 // ensureDevicesNotReferencedByTriggerRules），所有删除测试都会读到这张表。
+// flow_def 同理：删除设备/点位前会检查流程引用（见 ensureDevicesNotReferencedByFlows）。
 // push_channel 同理：删除采集组前会检查通道订阅（见
 // ensureCollectorGroupNotReferencedByPushChannels）。
 func newDeviceAddressImportTestDB(t *testing.T) *gorm.DB {
@@ -36,7 +37,7 @@ func newDeviceAddressImportTestDB(t *testing.T) *gorm.DB {
 		t.Cleanup(func() { sqlDB.Close() })
 	}
 	if err := db.AutoMigrate(&po.Device{}, &po.IotProtocol{}, &po.DeviceAddress{},
-		&po.CollectorGroup{}, &po.TriggerRule{}, &po.PushChannel{}); err != nil {
+		&po.CollectorGroup{}, &po.TriggerRule{}, &po.PushChannel{}, &po.FlowDef{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return db

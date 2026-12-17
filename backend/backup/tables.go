@@ -25,6 +25,9 @@ var ConfigTables = []string{
 	"mqtt_subscription_device_point",
 	"trigger_rule",
 	"robot_task_def",
+	"flow_def",
+	"flow_schedule",
+	"flow_alarm_trigger",
 	"system_config",
 	"open_api_secret",
 }
@@ -40,6 +43,10 @@ var runtimeTables = []string{
 	"point_threshold_record",
 	"robot_task_run",
 	"robot_task_event",
+	"flow_run",
+	"flow_step_run",
+	"flow_event",
+	"flow_run_resource",
 }
 
 // schemaMigrationsTable 由迁移器维护，config 快照不复制它：临时库已经按

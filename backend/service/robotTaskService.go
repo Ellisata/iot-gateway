@@ -350,9 +350,21 @@ func (s *RobotTaskService) UpdateDef(ctx context.Context, req *dto.UpdateRobotTa
 	return vo.RobotTaskDefFromPO(&existing, snap.Items), nil
 }
 
-// DeleteDef 删除任务定义。历史执行记录保留且仍可查看/按快照重新执行。
+// DeleteDef 删除任务定义。历史执行记录保留且仍可查看/按快照重新执行；
+// 被流程定义引用时拒绝删除。
 func (s *RobotTaskService) DeleteDef(ctx context.Context, id string) error {
-	res := s.db.WithContext(ctx).Where("id = ?", id).Delete(&po.RobotTaskDef{})
+	db := s.db.WithContext(ctx)
+	var existing po.RobotTaskDef
+	if err := db.Select("id").Where("id = ?", id).First(&existing).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return robotTaskError(enums.RobotTaskDefNotExistsEnum, "")
+		}
+		return err
+	}
+	if err := ensureRobotTaskDefNotReferencedByFlow(db, id); err != nil {
+		return err
+	}
+	res := db.Where("id = ?", id).Delete(&po.RobotTaskDef{})
 	if res.Error != nil {
 		return res.Error
 	}
@@ -422,7 +434,11 @@ func (s *RobotTaskService) Execute(ctx context.Context, req *dto.ExecuteRobotTas
 			return nil, err
 		}
 		items := decodeRobotTaskItems(def.CommandItemsJSON)
-		snap, err := s.buildRunSnapshot(ctx, specFromDef(&def, items))
+		spec := specFromDef(&def, items)
+		if len(req.GoalOverride) > 0 && strings.TrimSpace(string(req.GoalOverride)) != "" {
+			spec.Goal = req.GoalOverride
+		}
+		snap, err := s.buildRunSnapshot(ctx, spec)
 		if err != nil {
 			return nil, err
 		}

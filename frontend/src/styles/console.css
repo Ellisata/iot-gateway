@@ -1049,6 +1049,72 @@
   background: var(--surface);
 }
 
+/* 定时调度弹窗：与机器人任务弹窗同一套版式 —— 页头渐变、
+   正文卡片分组、内容长时 body 自滚。 */
+.iot-dialog.flow-schedule-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(92vh - 24px);
+  margin-top: 6vh;
+}
+
+.iot-dialog.flow-schedule-dialog .el-dialog__header,
+.iot-dialog.flow-schedule-dialog .el-dialog__footer {
+  flex: none;
+}
+
+.iot-dialog.flow-schedule-dialog .el-dialog__header {
+  padding: 22px 26px 18px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcfe 100%);
+}
+
+.iot-dialog.flow-schedule-dialog .el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+
+.iot-dialog.flow-schedule-dialog .el-dialog__footer {
+  padding: 14px 24px;
+  background: var(--surface);
+}
+
+/* 报警触发弹窗：与定时调度弹窗同一套版式 —— 页头渐变、
+   正文卡片分组、内容长时 body 自滚。 */
+.iot-dialog.flow-alarm-trigger-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(92vh - 24px);
+  margin-top: 6vh;
+}
+
+.iot-dialog.flow-alarm-trigger-dialog .el-dialog__header,
+.iot-dialog.flow-alarm-trigger-dialog .el-dialog__footer {
+  flex: none;
+}
+
+.iot-dialog.flow-alarm-trigger-dialog .el-dialog__header {
+  padding: 22px 26px 18px;
+  background: linear-gradient(180deg, #fff 0%, #fbfcfe 100%);
+}
+
+.iot-dialog.flow-alarm-trigger-dialog .el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+
+.iot-dialog.flow-alarm-trigger-dialog .el-dialog__footer {
+  padding: 14px 24px;
+  background: var(--surface);
+}
+
 /* 点位选择弹窗：页头渐变、页脚白面，正文改用画布色，把两侧白卡托起来 */
 .point-picker-dialog .el-dialog__header {
   padding: 22px 26px 18px;

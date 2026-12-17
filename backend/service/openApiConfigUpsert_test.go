@@ -37,6 +37,7 @@ func newCfgTestService(t *testing.T) (*OpenApiConfigService, *gorm.DB) {
 		&po.ThingModel{}, &po.ThingModelProperty{}, &po.IotProtocol{}, &po.Device{},
 		&po.DeviceAddress{}, &po.CollectorGroup{}, &po.PushChannel{}, &po.PushChannelForm{},
 		&po.AlarmWebhook{}, &po.AlarmWebhookForm{}, &po.SystemConfig{}, &po.TriggerRule{},
+		&po.FlowDef{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}

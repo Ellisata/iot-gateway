@@ -29,6 +29,12 @@ type TriggerRuleVO struct {
 	Description string `json:"description"`
 	Status      int    `json:"status"`
 
+	// ActionType 动作类型：push_channel（默认）/ flow。
+	ActionType string `json:"actionType"`
+	// FlowID / FlowName 动作类型为 flow 时执行的流程定义。
+	FlowID   string `json:"flowId"`
+	FlowName string `json:"flowName"`
+
 	ActionDeviceID   string                 `json:"actionDeviceId"`
 	ActionDeviceName string                 `json:"actionDeviceName"`
 	ActionAddressIDs []string               `json:"actionAddressIds"`
@@ -74,6 +80,9 @@ type TriggerRecentVO struct {
 	ActionDeviceName string                  `json:"actionDeviceName"`
 	ChannelID        string                  `json:"channelId"`
 	ChannelName      string                  `json:"channelName"`
+	ActionType       string                  `json:"actionType"`
+	FlowID           string                  `json:"flowId"`
+	FlowName         string                  `json:"flowName"`
 	Records          []TriggerRecentRecordVO `json:"records"`
 }
 

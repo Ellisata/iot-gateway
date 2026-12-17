@@ -21,7 +21,7 @@ import (
 // 密钥持有者本就是受信管理者。
 func OpenApiRoutes(r gin.IRouter, oass *service.OpenApiSecretService,
 	oac *controller.OpenApiController, dsc *controller.DeviceScanController,
-	rtc *controller.RobotTaskController) {
+	rtc *controller.RobotTaskController, fc *controller.FlowController) {
 	openApi := r.Group("/openApi", middleware.OpenApiAuthMiddleware(oass))
 	{
 		// 对外只读查询
@@ -70,6 +70,34 @@ func OpenApiRoutes(r gin.IRouter, oass *service.OpenApiSecretService,
 		openApi.GET("/robotTaskRun/get", rtc.GetRun)
 		openApi.GET("/robotTaskRun/events", rtc.Events)
 		openApi.POST("/robotTaskRun/cancel", rtc.Cancel)
+
+		// 流程编排（任务调度引擎）：流程定义（可复用配置）与执行记录分离。
+		// 执行流程会写点位/下发机器人任务，风险等级与控制下发相同；定义读写与
+		// 执行查询/事件不直接触达设备。
+		openApi.POST("/flowDef/create", fc.CreateDef)
+		openApi.POST("/flowDef/update", fc.UpdateDef)
+		openApi.POST("/flowDef/delete", fc.DeleteDef)
+		openApi.GET("/flowDef/page", fc.PageDef)
+		openApi.GET("/flowDef/get", fc.GetDef)
+
+		openApi.POST("/flowRun/execute", fc.Execute)
+		openApi.GET("/flowRun/page", fc.PageRun)
+		openApi.GET("/flowRun/get", fc.GetRun)
+		openApi.GET("/flowRun/events", fc.Events)
+		openApi.POST("/flowRun/cancel", fc.Cancel)
+
+		// 流程定时调度（cron）：到点以 source=cron 创建一次流程执行。
+		openApi.POST("/flowSchedule/create", fc.CreateSchedule)
+		openApi.POST("/flowSchedule/update", fc.UpdateSchedule)
+		openApi.POST("/flowSchedule/delete", fc.DeleteSchedule)
+		openApi.GET("/flowSchedule/page", fc.PageSchedule)
+		openApi.GET("/flowSchedule/get", fc.GetSchedule)
+
+		openApi.POST("/flowAlarmTrigger/create", fc.CreateAlarmTrigger)
+		openApi.POST("/flowAlarmTrigger/update", fc.UpdateAlarmTrigger)
+		openApi.POST("/flowAlarmTrigger/delete", fc.DeleteAlarmTrigger)
+		openApi.GET("/flowAlarmTrigger/page", fc.PageAlarmTrigger)
+		openApi.GET("/flowAlarmTrigger/get", fc.GetAlarmTrigger)
 
 		// ==================== 配置同步（管理平台统一配置管理） ====================
 		// 读接口返回的 payload 就是管理平台应保存的期望态，密钥字段已脱敏；

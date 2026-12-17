@@ -88,6 +88,28 @@ func TestOpenApiRoutesRegistered(t *testing.T) {
 		"GET /openApi/robotTaskRun/get",
 		"GET /openApi/robotTaskRun/events",
 		"POST /openApi/robotTaskRun/cancel",
+		// 流程编排（任务调度引擎：流程定义 + 执行记录）
+		"POST /openApi/flowDef/create",
+		"POST /openApi/flowDef/update",
+		"POST /openApi/flowDef/delete",
+		"GET /openApi/flowDef/page",
+		"GET /openApi/flowDef/get",
+		"POST /openApi/flowRun/execute",
+		"GET /openApi/flowRun/page",
+		"GET /openApi/flowRun/get",
+		"GET /openApi/flowRun/events",
+		"POST /openApi/flowRun/cancel",
+		// 流程定时调度（cron）
+		"POST /openApi/flowSchedule/create",
+		"POST /openApi/flowSchedule/update",
+		"POST /openApi/flowSchedule/delete",
+		"GET /openApi/flowSchedule/page",
+		"GET /openApi/flowSchedule/get",
+		"POST /openApi/flowAlarmTrigger/create",
+		"POST /openApi/flowAlarmTrigger/update",
+		"POST /openApi/flowAlarmTrigger/delete",
+		"GET /openApi/flowAlarmTrigger/page",
+		"GET /openApi/flowAlarmTrigger/get",
 	}
 	for _, key := range want {
 		if !routes[key] {

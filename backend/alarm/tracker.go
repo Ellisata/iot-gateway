@@ -25,6 +25,8 @@ const (
 	// 互相覆盖：一方报警时另一方只会刷新时间戳（漏报），任一方恢复时把对方的活跃
 	// 报警一并清掉（误报恢复）。分成两个 target_type 后这条不变量原样成立。
 	TypePointThreshold = "point_threshold"
+	// TypeFlow 流程通知（notify 步骤借用 Webhook 消息渲染，不落 alarm 表）。
+	TypeFlow = "flow"
 )
 
 // 报警记录常量（导出供 service 层查询复用）。
@@ -33,8 +35,10 @@ const (
 	TypeQuality   = "quality"   // 采集质量报警（点位专有）
 	TypeThreshold = "threshold" // 超限报警（点位专有）
 	TypeRecover   = "recover"   // 恢复记录
-	StatusActive  = "active"    // 未恢复（当前在线状态反查依据）
-	StatusCleared = "cleared"   // 已恢复
+	// TypeFlowNotify 流程通知（与 TypeFlow 搭配，标题前缀为「流程通知」）。
+	TypeFlowNotify = "notify"
+	StatusActive   = "active"  // 未恢复（当前在线状态反查依据）
+	StatusCleared  = "cleared" // 已恢复
 )
 
 // Spec 一类报警目标的描述：落库类型 + 文案措辞。

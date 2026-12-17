@@ -1,0 +1,1 @@
+import{Dn as e,gn as t}from"./vendor-Ns9HI_P3.js";import{t as n}from"./AlarmTable-DB2Y-rDH.js";var r={__name:`IndexView`,setup(r){return(r,i)=>(e(),t(n,{"target-type":`point_threshold`}))}};export{r as default};

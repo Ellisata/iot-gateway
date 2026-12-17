@@ -18,9 +18,14 @@ type TriggerRuleConfigDTO struct {
 	// Status 1 启用 / 0 停用。创建时缺省 1；更新时 nil = 不修改。
 	Status *int `json:"status" binding:"omitempty,oneof=0 1"`
 
-	ActionDeviceID   string   `json:"actionDeviceId" binding:"required"`
-	ActionAddressIDs []string `json:"actionAddressIds" binding:"required,min=1,max=200"`
-	TargetChannelID  string   `json:"targetChannelId" binding:"required"`
+	// ActionType 动作类型：push_channel（默认，读点并推送到通道）/ flow（执行流程）。
+	// flow 类型只用 FlowID，动作设备/点位/通道字段留空（服务层按类型分别校验）。
+	ActionType string `json:"actionType" binding:"omitempty,max=32"`
+	FlowID     string `json:"flowId" binding:"omitempty,max=64"`
+
+	ActionDeviceID   string   `json:"actionDeviceId"`
+	ActionAddressIDs []string `json:"actionAddressIds" binding:"omitempty,max=200"`
+	TargetChannelID  string   `json:"targetChannelId"`
 
 	ConditionsJSON json.RawMessage `json:"conditionsJson" binding:"required"`
 

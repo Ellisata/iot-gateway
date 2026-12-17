@@ -89,6 +89,22 @@
           <el-icon><MenuIcon name="robotTaskRun" /></el-icon>
           <template #title>{{ t('menu.robotTaskRun') }}</template>
         </el-menu-item>
+        <el-menu-item index="/robot-task/flow-def">
+          <el-icon><MenuIcon name="flowDef" /></el-icon>
+          <template #title>{{ t('menu.flowDef') }}</template>
+        </el-menu-item>
+        <el-menu-item index="/robot-task/flow-run">
+          <el-icon><MenuIcon name="flowRun" /></el-icon>
+          <template #title>{{ t('menu.flowRun') }}</template>
+        </el-menu-item>
+        <el-menu-item index="/robot-task/flow-schedule">
+          <el-icon><MenuIcon name="flowSchedule" /></el-icon>
+          <template #title>{{ t('menu.flowSchedule') }}</template>
+        </el-menu-item>
+        <el-menu-item index="/robot-task/flow-alarm-trigger">
+          <el-icon><MenuIcon name="flowAlarmTrigger" /></el-icon>
+          <template #title>{{ t('menu.flowAlarmTrigger') }}</template>
+        </el-menu-item>
       </el-sub-menu>
 
       <!-- 数据推送 -->

@@ -23,6 +23,9 @@ const (
 	// 或读取在超时后才结束、已放弃推送。此时没有发生本次设备 I/O，
 	// 与"读到了但驱动报错"的 read_failed 区分，便于判断该调冷却还是查设备。
 	StatusTimeout = "timeout"
+	// StatusActionFailed 动作类型为 flow 的规则发起流程执行失败（流程引擎未绑定、
+	// 流程已停用/删除等）；与推送失败同理，属于动作侧失败。
+	StatusActionFailed = "action_failed"
 )
 
 // 触发记录保留策略：与 alarm 越限记录同一取舍 —— 只影响"留证多少"，
@@ -55,11 +58,17 @@ type conditionSnapshotCondition struct {
 }
 
 // actionResult 动作读取与推送的结果摘要。
+//
+// ActionType/FlowID/FlowRunID 仅动作类型为 flow 时出现（omitempty 保持
+// push_channel 记录的历史 JSON 形状不变）。
 type actionResult struct {
 	DeviceID      string               `json:"deviceId"`
 	AddressCount  int                  `json:"addressCount"`
 	ReturnedCount int                  `json:"returnedCount"`
 	ChannelID     string               `json:"channelId"`
+	ActionType    string               `json:"actionType,omitempty"`
+	FlowID        string               `json:"flowId,omitempty"`
+	FlowRunID     string               `json:"flowRunId,omitempty"`
 	Records       []actionResultRecord `json:"records"`
 }
 
@@ -121,6 +130,21 @@ func buildActionResult(deviceID, channelID string, records []collector.Collected
 	raw, err := json.Marshal(out)
 	if err != nil {
 		logger.Warn("triggerrule: marshal action result failed: %v", err)
+		return ""
+	}
+	return string(raw)
+}
+
+func buildFlowActionResult(flowID, runID string) string {
+	out := actionResult{
+		ActionType: po.TriggerActionFlow,
+		FlowID:     flowID,
+		FlowRunID:  runID,
+		Records:    []actionResultRecord{},
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		logger.Warn("triggerrule: marshal flow action result failed: %v", err)
 		return ""
 	}
 	return string(raw)

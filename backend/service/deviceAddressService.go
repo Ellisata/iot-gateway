@@ -828,6 +828,9 @@ func (s *DeviceAddressService) DeleteDeviceAddress(ctx context.Context, id strin
 		if err := ensureAddressesNotReferencedByTriggerRules(tx, []string{id}); err != nil {
 			return err
 		}
+		if err := ensureAddressesNotReferencedByFlows(tx, []string{id}); err != nil {
+			return err
+		}
 		return tx.Where("id = ?", id).Delete(&po.DeviceAddress{}).Error
 	})
 	if err != nil {
@@ -865,6 +868,9 @@ func (s *DeviceAddressService) BatchDeleteDeviceAddress(ctx context.Context, dev
 			targetIDs = append(targetIDs, a.ID)
 		}
 		if err := ensureAddressesNotReferencedByTriggerRules(tx, targetIDs); err != nil {
+			return err
+		}
+		if err := ensureAddressesNotReferencedByFlows(tx, targetIDs); err != nil {
 			return err
 		}
 		result := tx.Where("device_id = ? AND id IN ?", deviceID, ids).Delete(&po.DeviceAddress{})

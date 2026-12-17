@@ -35,4 +35,7 @@ var ServiceProviderSet = wire.NewSet(
 	NewControlService,
 	NewBackupService,
 	NewRobotTaskService,
+	NewFlowService,
+	NewFlowScheduleService,
+	NewFlowAlarmTriggerService,
 )

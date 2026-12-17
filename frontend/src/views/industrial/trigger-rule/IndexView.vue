@@ -77,6 +77,13 @@
         </el-table-column>
         <el-table-column prop="code" :label="t('triggerRule.code')" width="150"
           class-name="iot-code-text" />
+        <el-table-column :label="t('triggerRule.actionType')" width="120">
+          <template #default="{ row }">
+            <span class="action-type-tag">
+              {{ row.actionType === 'flow' ? t('triggerRule.actionTypeFlow') : t('triggerRule.actionTypePush') }}
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column :label="t('triggerRule.actionDevice')" min-width="140">
           <template #default="{ row }">{{ row.actionDeviceName || '—' }}</template>
         </el-table-column>
@@ -86,8 +93,10 @@
         <el-table-column :label="t('triggerRule.actionAddresses')" width="110" align="center">
           <template #default="{ row }">{{ row.actionAddresses?.length ?? 0 }}</template>
         </el-table-column>
-        <el-table-column :label="t('triggerRule.targetChannel')" min-width="150">
-          <template #default="{ row }">{{ row.targetChannelName || '—' }}</template>
+        <el-table-column :label="t('triggerRule.actionTarget')" min-width="150">
+          <template #default="{ row }">
+            {{ row.actionType === 'flow' ? (row.flowName || row.flowId || '—') : (row.targetChannelName || '—') }}
+          </template>
         </el-table-column>
         <el-table-column :label="t('triggerRule.cooldown')" width="120" align="center">
           <template #default="{ row }">{{ row.cooldownMs ?? 0 }} ms</template>
@@ -217,8 +226,12 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column :label="t('triggerRule.targetChannel')" min-width="140">
-          <template #default="{ row }">{{ row.channelName || row.channelId || '—' }}</template>
+        <el-table-column :label="t('triggerRule.actionTarget')" min-width="140">
+          <template #default="{ row }">
+            {{ row.actionType === 'flow'
+              ? (row.flowName || row.flowId || '—')
+              : (row.channelName || row.channelId || '—') }}
+          </template>
         </el-table-column>
         <el-table-column :label="t('triggerRule.actionDevice')" min-width="120">
           <template #default="{ row }">{{ row.actionDeviceName || row.actionDeviceId || '—' }}</template>
@@ -313,6 +326,7 @@ const STATUS_KEYS = {
   read_failed: 'triggerRuleRecord.statusReadFailed',
   push_failed: 'triggerRuleRecord.statusPushFailed',
   dropped: 'triggerRuleRecord.statusDropped',
+  action_failed: 'triggerRuleRecord.statusActionFailed',
 }
 
 function statusLabel(status) {
@@ -473,6 +487,14 @@ fetchList()
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 12px;
+}
+.action-type-tag {
+  display: inline-block;
+  padding: 1px 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--canvas);
+  border-radius: 5px;
 }
 .live-sub {
   margin: 0 0 4px;

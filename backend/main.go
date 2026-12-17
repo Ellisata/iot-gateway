@@ -147,6 +147,14 @@ func runGateway(stop <-chan struct{}) error {
 	// 原生动作（driver.Actioner）经同一个控制服务下发/取消/查询；
 	// 绑定失败只影响动作模式任务，点位模式照常工作。
 	deps.TaskEngine.BindActionDispatcher(deps.ControlService)
+	// 流程引擎的写点与机器人任务能力同样延迟绑定（构造环：collector → sink →
+	// flowengine → service → collector）。必须在 FlowEngine.Start 之前完成。
+	deps.FlowEngine.BindWriter(deps.ControlService)
+	deps.FlowEngine.BindRobotTask(deps.RobotTaskService)
+	// 事件触发规则动作类型为 flow 时通过流程服务发起执行。
+	deps.TriggerEngine.BindFlowLauncher(deps.FlowService)
+	// 流程定时调度到点时同样通过流程服务创建执行。
+	deps.FlowEngine.BindScheduleLauncher(deps.FlowService)
 
 	// 5. 启动推送引擎（接收采集数据并推送到各通道）。
 	// 先同步完成通道加载，再启动采集：否则采集首轮早于通道就绪时，
@@ -226,6 +234,15 @@ func runGateway(stop <-chan struct{}) error {
 		logger.Error("robot task engine start failed: %v", err)
 	}
 
+	// 8.3 启动流程调度引擎（任务调度引擎）。
+	//
+	// 在任务引擎之后启动：robot_task 步骤会调用机器人任务服务提交执行。
+	// 启动后先对账上一进程遗留的 RUNNING 执行（robot_task 步骤按外部句柄恢复
+	// 跟踪，其余判失败并走失败分支），新提交的 PENDING 执行由调度循环推进。
+	if err := deps.FlowEngine.Start(); err != nil {
+		logger.Error("flow engine start failed: %v", err)
+	}
+
 	// 9. 启动采集引擎
 	go func() {
 		if err := deps.CollectorEngine.Start(); err != nil {
@@ -266,6 +283,9 @@ func runGateway(stop <-chan struct{}) error {
 	// TaskEngine 在 TriggerEngine 之后注册（比规则引擎先停）：此时采集已停，
 	// 不再有状态回灌；在飞的下发请求最多等一次控制调用超时。
 	defer deps.TaskEngine.Stop()
+	// FlowEngine 在 TaskEngine 之后注册（比任务引擎先停）：先停流程推进，不再
+	// 提交新的机器人任务；任务引擎继续跟踪已在设备上执行的机器人任务。
+	defer deps.FlowEngine.Stop()
 	// CollectorEngine 最后注册（最先执行）：停轮询与 sink 回调，规则/任务引擎不再收到新样本。
 	defer deps.CollectorEngine.Stop()
 	defer deps.AlarmMonitor.Stop()
