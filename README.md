@@ -39,6 +39,7 @@
 - **可靠的采集与推送**：Worker 并发池调度、配置热加载；设备级批量分发、断网 outbox 补发、变化才推送；设备采集失败与通道断连自动报警。
 - **多通道外发**：`mqtt` / `http` / `kafka` / `tdengine-v3` / `influxdb-v3` / `iotdb-v2`，同类型可建多条实例；消息类通道支持自定义映射载荷。
 - **MQTT 订阅入时序库**：订阅外部 MQTT 的 JSON 报文，经内置映射或 JS 脚本转换为采集记录，写入 TDengine / InfluxDB / IoTDB。
+- **工业设备协同与任务调度**：机器人任务管理（动作 / 点位双模式、执行快照与重放）与流程编排引擎（13 种步骤、并行分支、批量子流程、DAG 画布），由事件规则、cron 定时与报警触发——网关从数据采集延伸到设备协同。见[变更说明](docs/robot-task-scheduling.md)。
 - **Web 控制台与开放接口**：设备对象、地址标签、协议、通道、订阅、报警、日志、密钥管理，中英双语；`/openApi/*` 供 MES / ERP 对接。可注册为 Windows 服务 / Linux systemd，开机自启、崩溃自动拉起。
 
 ## 系统架构
@@ -140,6 +141,7 @@ docker compose up -d --build    # 构建并后台启动；logs -f 跟踪日志�
 | 文档 | 内容 |
 |---|---|
 | [详细说明](docs/details.md) | 协议专属说明、插件加载与打包、MQTT 订阅规则、升级细则、许可证 FAQ |
+| [机器人任务与调度](docs/robot-task-scheduling.md) | 机器人任务管理与调度变更说明：任务定义/执行、流程编排、触发与调度、兼容约束 |
 | [驱动插件指南](docs/driver-plugins.md) | 进程外插件的开发、生命周期、安全与排错（新增协议必读） |
 | [驱动 SDK](https://github.com/Ellisata/iot-gateway-sdk) | Apache-2.0 的独立驱动开发套件（第三方 / 闭源驱动） |
 | [版本兼容性](docs/version-compatibility.md) | 网关 / 官方驱动 / SDK 的发行配对矩阵与升级回滚规则 |

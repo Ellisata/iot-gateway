@@ -39,6 +39,7 @@ Polls PLCs and industrial devices on a schedule, ships with an embedded web admi
 - **Reliable acquisition and push**: worker-pool scheduling, config hot reload; device-grouped batch dispatch, offline outbox replay, change-only push; automatic alarms on poll failures and channel disconnections.
 - **Multiple outbound channels**: `mqtt` / `http` / `kafka` / `tdengine-v3` / `influxdb-v3` / `iotdb-v2`, with multiple instances per type; message-based channels support custom mapping payloads.
 - **MQTT subscription into time-series databases**: subscribe to JSON messages on an external MQTT broker, map them into collection records via the built-in DSL or a JS script, and write them to TDengine / InfluxDB / IoTDB.
+- **Industrial device collaboration & task scheduling**: robot task management (action / point modes, run snapshots and replay) plus a flow orchestration engine (13 step types, parallel branches, batch sub-flows, DAG canvas), triggered by event rules, cron schedules and alarms — taking the gateway beyond data collection into device collaboration. See [change notes](docs/robot-task-scheduling.md).
 - **Web admin console & Open API**: device objects, address tags, protocols, channels, subscriptions, alarms, logs and API keys — bilingual (EN/中文); `/openApi/*` for MES / ERP integration. Registerable as a Windows service or Linux systemd unit with auto-start and crash restart.
 
 ## Architecture
@@ -140,6 +141,7 @@ Configuration lives in `backend/default.yaml` (`APP_ENV=dev|prod` switches overr
 | Document | Contents |
 |---|---|
 | [Detailed notes](docs/details.en.md) | Protocol-specific notes, plugin loading and packaging, MQTT subscription rules, upgrade details, license FAQ |
+| [Robot tasks & scheduling](docs/robot-task-scheduling.md) (中文) | Change notes: robot task definitions/runs, flow orchestration, triggers and schedules, compatibility |
 | [Driver plugin guide](docs/driver-plugins.md) (中文) | Developing, lifecycle, security and troubleshooting for out-of-process plugins — required reading before adding a protocol |
 | [Driver SDK](https://github.com/Ellisata/iot-gateway-sdk) | Apache-2.0 SDK for third-party and proprietary drivers |
 | [Version compatibility](docs/version-compatibility.md) (中文) | Release pairing matrix for gateway / official drivers / SDK, and upgrade/rollback rules |

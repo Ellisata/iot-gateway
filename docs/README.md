@@ -18,6 +18,7 @@
 
 | 文件 | 说明 | 语言 |
 |---|---|---|
+| [robot-task-scheduling.md](robot-task-scheduling.md) | 机器人任务管理与调度变更说明：任务定义/执行、流程编排引擎、触发与调度、兼容约束 | 中文 |
 | [details.md](details.md) | README 细节补充：各协议专属说明、插件加载与打包、MQTT 订阅规则、升级细则、许可证 FAQ | 中文 / [English](details.en.md) |
 | [driver-plugins.md](driver-plugins.md) | 进程外协议驱动插件：编写、多协议、生命周期与自愈、热升级、安全、排错 | 中文 |
 | [version-compatibility.md](version-compatibility.md) | 网关、官方驱动与 SDK 的版本关系：唯一兼容判据、发行配对矩阵、升级规则 | 中文 |
@@ -54,6 +55,7 @@
 
 | Document | Contents | Language |
 |---|---|---|
+| [robot-task-scheduling.md](robot-task-scheduling.md) | Robot task management & scheduling change notes: task definitions/runs, flow engine, triggers and schedules, compatibility | Chinese |
 | [Detailed notes](details.en.md) | Details behind the README: protocol-specific notes, plugin loading and packaging, MQTT subscription rules, upgrade notes, license FAQ | English / [中文](details.md) |
 | [Driver plugin guide](driver-plugins.md) | Out-of-process protocol plugins: authoring, multi-protocol, lifecycle & self-healing, hot upgrade, security, troubleshooting | Chinese |
 | [Version compatibility](version-compatibility.md) | Gateway / official drivers / SDK version relationship: the single compatibility gate, release pairing matrix and upgrade rules | Chinese |
