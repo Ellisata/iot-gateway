@@ -32,6 +32,7 @@
 
 - **topic 配置**：每行 `topic|type|qos|depth|throttleMs|stampField|maxBytes|staleMs`，后七项可省略。`stampField` 默认 `header.stamp`，把消息头里的源端时间写进采集记录（取不到时回落到报文到达时刻，`none` 关闭）；`maxBytes` 是该 topic 单条报文的字节上限，超过时整帧丢弃，避免点云/图像这类超大消息拖慢采集；`staleMs` 覆盖设备级新鲜度窗口（0 表示该 topic 不判过期，适合低频与 latched / 一次性 topic）。
 - **数据过期**：topic 超过新鲜度窗口没有新报文时，其点位报 `QualityBadStale`（质量码 4，报文恢复后自动回到正常）；持续静默期间按窗口重复上报，供点位质量报警去抖。
+- **从设备读取 topic 列表**：设备配置卡提供「从设备读取 topic 列表」按钮，按表单当前 rosbridge 地址经插件调用 `/rosapi/topics`，把设备上实际存在的 topic 以 `topic|type` 逐行写回文本框（原内容非空时先确认，覆盖写入）；由插件可选能力 `Meta.Protocols[].TopicList` + `listTopics` 提供（官方驱动 v0.8.0 起支持）。
 - **设备扫描**逐主机探测 rosbridge 端点（WebSocket 建连 + `/rosapi/topics` 应答判据），只能发现启用了 rosbridge 的机器人；**点位扫描**对每个 topic 临时订阅并采样一条报文，把 JSON 字段展开为 `topic#field.path` 点位。
 - **控制下发**支持两条路径：`controlTopic` 把单点写入合并进控制帧模板后整帧发布（可配看门狗与安全帧）；`controlServices` 把急停、模式切换、任务触发这类一次性命令映射为 ROS 2 Service 调用（`service:/名称[#参数路径]`，请求-应答，能拿到服务明确的成功或拒绝）。仍需网关 `control.enabled` 且点位 `rw_permission` 含 `W`。
 
@@ -50,8 +51,6 @@
 ## 驱动 SDK（Apache-2.0）
 
 第三方可以基于独立仓库 [`iot-gateway-sdk`](https://github.com/Ellisata/iot-gateway-sdk) 编写协议插件，**包括闭源驱动**。SDK 以 Apache-2.0 发布、零第三方依赖、不 import 网关核心；驱动作为独立进程通过线协议与网关通信，因此闭源驱动不构成 AGPL 衍生作品。官方 12 个驱动在独立仓库 [`iot-gateway-drivers`](https://github.com/Ellisata/iot-gateway-drivers) 维护，保持 AGPL-3.0；本仓库通过 `backend/go.mod`（SDK 与 testkit）和 `drivers.version`（驱动）按版本依赖，不 vendoring 它们的源码。许可证边界见 [LICENSING.md](../LICENSING.md)。
-
-> 当前 Modbus 插件已作为首个迁移样本改用 SDK，其余插件按版本逐步迁移；两条路径的线协议完全一致，插件二进制可混用。
 
 ## MQTT 订阅入时序库（详细规则）
 
@@ -104,7 +103,8 @@ go build -o ../iot-gateway/backend/plugins/iot-driver-modbus ./modbus   # Window
 - **官方支持成对替换**：升级时把**主二进制与 `plugins/` 目录作为一个整体**替换，不要只换其中一个。
 - **技术判据只有一条**：插件的 `driversdk.APIVersion` 必须与网关编译时链接的一致；不匹配的插件在握手阶段被拒绝加载，不会静默误解析。**同一 `APIVersion` 内**的混搭可以加载，但不属于官方配对组合；**跨 `APIVersion`** 则必然失效。
 - **v0.9.0 起线协议 `APIVersion` 为 6**：v0.8.6 / v0.8.7 的插件（`APIVersion` 5）不能装到 v0.9.0，反过来同样不行；升级到 v0.9.0 必须把主二进制与 `plugins/` 一起替换。SDK v0.7.1 新增源端时间戳、事件推送与过期质量子码，官方驱动版本为 v0.7.0。
-- **回滚很干净**：本次插件化改造**未改动数据库**（`migrations/` 未新增或修改，`iot_protocol` 等表结构不变），把旧二进制与旧 `plugins/` **成对换回**即可完全回到原状。
+- **v1.0.0 线协议 `APIVersion` 保持 6**：依赖 SDK v0.9.0 与官方驱动 v0.8.0；本次只新增可选能力（ROS 2 表单读取 topic 列表的 `TopicList` / `listTopics`、`driver.Actioner` 动作接口与 ROS 2 `actions` 配置），不改动既有线协议，v0.9.0 的插件可直接加载、无需重编。
+- **回滚**：把旧二进制与旧 `plugins/` **成对换回**即可回到旧版本软件；数据库迁移为追加式（新版本新增的表在旧版本中不会被使用），跨大版本回滚前建议用 `iot-gateway backup create` 备份数据。
 - **协议名没变**：原有的 12 个协议名与类型 scope 沿用原值，**既有设备配置、`iot_protocol` 行、前端表单都不需要迁移**（`ABB.RWS` 与 `DLT645.Serial` / `DLT645.TCP` 是新增的协议，只影响新建设备）。
 
 完整的版本关系、官方发行配对矩阵与升级规则见[版本兼容性](version-compatibility.md)。

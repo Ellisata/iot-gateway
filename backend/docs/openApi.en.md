@@ -1,8 +1,8 @@
 # IoT Gateway Public API Documentation
 
-> This document is intended for **third-party system developers**, describing how to query device data and synchronize thing-model configuration via the gateway public API (`/openApi/*`).
-> Except for **4.8 Control Write**, **4.13~4.15 thing-model configuration writes/deletes**, **4.16.3 configuration writes**, **4.17 plugin binary delivery**, **4.18 device scan** and **4.21 Device Connection Test**, all endpoints are read-only queries.
-> 4.8 changes the physical device state; make sure you have operational authorization before calling it.
+> This document is intended for **third-party system developers**, describing how to query device data, synchronize configuration and dispatch controls / tasks / flows via the gateway public API (`/openApi/*`).
+> Except for **4.8 Control Write**, **4.13~4.15 thing-model configuration writes/deletes**, **4.16.3 configuration writes**, **4.17 plugin binary delivery**, **4.18 device scan**, **4.21 Device Connection Test** and **4.24~4.27 robot tasks / flow orchestration / flow schedules / alarm triggers** (which include write endpoints), all endpoints are read-only queries.
+> 4.8 changes the physical device state; make sure you have operational authorization before calling it. 4.24 / 4.25 send actions to robots or write points (subject to `control.enabled` and related gates), and 4.26 / 4.27 can start flow runs on a schedule or on alarms, which likewise changes the physical device state.
 > 4.13~4.15 and 4.16.3 only modify configuration inside the gateway and never touch field devices; 4.17 writes and loads executable files into the gateway, equivalent to remote code execution.
 > 4.18 actively probes the local subnets over TCP/UDP, while 4.21 opens a real connection to a field device and closes it immediately without changing any configuration or device state; both should only be deployed on a trusted management network.
 
@@ -35,6 +35,8 @@
 | v1.22 | 2026-11-21 | 4.3 batch address labels gains the same five thing-model property fields, so all three read-only point endpoints use the same field set | - |
 | v1.23 | 2026-11-25 | A thing-model property's `kind` is now optional and descriptive only: it no longer participates in point binding validation and can be changed after binding; once bound to a point only `accessMode` remains locked (`41018`) | - |
 | v1.24 | 2026-11-27 | Added: push channel recent messages (4.23) — in-memory ring buffer of the push engine, latest 100 records per channel with a 2 KiB payload preview, for the management platform's channel monitor. Read-only, does not touch downstreams; cleared on restart / hot reload | - |
+| v1.25 | 2026-12-17 | Added: robot task orchestration (4.24) — separate task definitions and execution records, action mode (`driver.Actioner`) and point mode, execute / re-execute / cancel / events; new error codes `40040`, `43001`–`43011` | - |
+| v1.26 | 2026-12-18 | Added: flow orchestration (4.25), flow schedules (4.26), flow alarm triggers (4.27) — 13 step types, parallel branches / batch iteration / condition branching and DAG canvas; new error codes `44001`–`44018` | - |
 
 ## Compatibility Commitment
 
@@ -1987,6 +1989,181 @@ Fields of each `messages[]` item:
 - When the channel is not in the engine the response is `active=false` with `messages=[]`, **not 404**; callers should show "not running";
 - Older gateways do not expose this endpoint and return 404; callers should prompt an upgrade.
 
+### 4.24 Robot Task Orchestration
+
+Robot tasks have two layers: **task definitions** (reusable configuration; names globally unique and editable) and **execution records** (each run snapshots the definition parameters and tracks its state). The gateway only orchestrates at this layer and does not compute trajectories. Two mutually exclusive execution modes:
+
+- **Action mode (recommended)**: `actionName` is non-empty. The task submits directly to the driver's declared long-running action interface (SDK `driver.Actioner`), and the gateway polls state by `goalId`. The protocol must declare `Actions` in the plugin (the ROS 2 driver does).
+- **Point mode**: `actionName` is empty. The task writes command points and **reads execution state from a status point**.
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| POST | `/openApi/robotTaskDef/create` | Create a task definition |
+| POST | `/openApi/robotTaskDef/update` | Update a task definition (full-object replacement, `id` required) |
+| POST | `/openApi/robotTaskDef/delete` | Delete a task definition (`{"id":"..."}`; historical runs are kept) |
+| GET | `/openApi/robotTaskDef/page` | Task definition paging (`page`/`size` required, `taskName`/`targetDeviceId` optional) |
+| GET | `/openApi/robotTaskDef/get?id=` | Task definition detail |
+| POST | `/openApi/robotTaskRun/execute` | Execute a task: create a run from `taskDefId` or inline parameters and dispatch asynchronously (write endpoint) |
+| POST | `/openApi/robotTaskRun/reExecute` | Re-execute from a run snapshot (`{"id":"<runId>"}`) |
+| GET | `/openApi/robotTaskRun/page` | Run paging (`page`/`size` required, `status`/`taskName`/`taskDefId`/`targetDeviceId`/`targetDeviceCode` optional) |
+| GET | `/openApi/robotTaskRun/get?id=` | Run detail |
+| GET | `/openApi/robotTaskRun/events?runId=` | State-transition events (optional `limit`, default 100, max 500) |
+| POST | `/openApi/robotTaskRun/cancel` | Cancel a run (`{"id":"<runId>"}`) |
+
+Task definition create/update request (action mode example):
+
+```json
+{
+  "taskName": "Station 1 pick",
+  "targetDeviceCode": "ROBOT_1",
+  "sourceDeviceId": "CNC_001",
+  "actionName": "/pick_place",
+  "goal": {"target": {"x": 1.2, "y": 0.3, "z": 0.8}},
+  "timeoutMs": 60000
+}
+```
+
+When `goal` is omitted (or `{}`), the driver-configured goal template is used. Point mode example:
+
+```json
+{
+  "taskName": "CNC unload",
+  "targetDeviceCode": "ROBOT_1",
+  "sourceDeviceId": "CNC_001",
+  "statusAddressId": "addr-state",
+  "cancelAddressId": "addr-cancel",
+  "timeoutMs": 60000,
+  "items": [{"deviceAddressId": "addr-cmd-x", "value": "1.5"}]
+}
+```
+
+Execute by definition (`POST /openApi/robotTaskRun/execute`):
+
+```json
+{"taskDefId": "0190f0c6-..."}
+```
+
+One-step create-and-execute is also supported: put the inline fields above directly in the request body (`taskName` required). In that case **no task definition is created** — only a run record (`taskDefId` is empty and the run's `taskName` is just a label, not required to be unique). When `taskDefId` is non-empty, all other fields are ignored.
+
+| Field | Description |
+| ----- | ----------- |
+| `taskName` | Task name (≤64). **Globally unique** on task definitions; required but not deduplicated for inline runs. Runs store the name snapshot from trigger time |
+| `targetDeviceId` / `targetDeviceCode` | Either one; the target robot device |
+| `sourceDeviceId` | Optional; the source device that triggered the task (e.g. a CNC) |
+| `actionName` | Required in action mode. The action name from the driver config; must be an **exact** match |
+| `goal` | Optional in action mode. Goal message JSON object; leave empty to use the driver template |
+| `statusAddressId` | **Required** in point mode: a readable status point on the target device. Accepts a point ID or a point name on the target device (e.g. `action:/name#_state`), normalized to the point ID on save; optional in action mode (display / double check) |
+| `items` | 1–50 command points in point mode; `rw_permission` must include `W`; `deviceAddressId` also accepts a point ID or a point name. Must be empty in action mode |
+| `cancelAddressId` | Optional in point mode: the cancel point (ID or point name). When empty, a running task cannot be cancelled. Not needed in action mode (cancellation goes through `driver.Actioner`) |
+| `timeoutMs` | Deadline counted from successful dispatch; 0 means the default 60000 (allowed range 1000–86400000) |
+
+**Definition vs. run relationship**: a run snapshots the definition parameters (device, action/goal, points, timeout, name) at trigger time; editing or deleting the definition afterwards does not affect historical runs. Execution re-validates the **current** device state / point permissions / protocol capabilities, returning the matching error code on failure. `reExecute` replays the snapshot in the record (even if the definition was edited or deleted), also re-validating against the current configuration.
+
+Run states: `PENDING` (queued) → `RUNNING` (dispatched, waiting for a terminal state) → `SUCCEEDED` / `FAILED` / `TIMEOUT` / `CANCELLED`.
+
+Terminal-state mapping (identical in both modes): `SUCCEEDED` → success; `ABORTED` → failed; `CANCELED` → failed, unless the cancel request came from the gateway, in which case `CANCELLED`; `TIMEOUT` → timed out; `ACCEPTED`/`EXECUTING`/`CANCELING` → keep waiting.
+
+Cancellation is a **request, not a guarantee**: in action mode a successful `robotTaskRun/cancel` only means the cancel request reached the driver — the run stays `RUNNING` with `lastState=CANCELING` until the robot reports a terminal state. The robot may ignore the cancel and eventually `SUCCEEDED`, or reply `CANCELED`/`ABORTED`. After a task times out you can still call cancel again; the request is re-sent using the stored `goalId` (the run status stays `TIMEOUT`).
+
+Notes:
+
+- **A successful dispatch is not the robot finishing** — look only at the run's `status` field. Both modes are gated by `control.enabled`, and action mode additionally requires the protocol to declare `Actions`;
+- At most one `PENDING`/`RUNNING` run per target device (across all definitions and inline runs); a duplicate execution returns `43003`;
+- Dispatch relies on the collector's live session; when the device is offline the run ends as `FAILED` (the message comes from the control service);
+- In **action mode**, the driver returns `goalId` and stores it in the run detail; the gateway polls state every 2 seconds and writes feedback and results to `lastFeedbackJson` / `resultJson`. When a terminal state is reached while the driver is still fetching the result (`resultPending=true`), the run keeps waiting for the result before settling. After a gateway restart, action runs with a `goalId` resume polling (they are not automatically replayed); if the plugin process also restarted and lost the goal, the status query returns `UNKNOWN`, and `timeoutMs` is the final fallback;
+- In **point mode**, status-point records must carry a source timestamp (the driver fills `ReadResult.TimestampMS`, as with ROS 2 Action status points); the gateway uses it to discard "old states collected before dispatch" so a previous task's result is never mistaken for the current one. Status points without a source timestamp cannot get this protection.
+
+### 4.25 Flow Orchestration (Task Scheduling Engine)
+
+A flow definition (`flow_def`) orchestrates multiple steps into a reusable flow; each execution creates a flow run (`flow_run`) and advances step by step. Thirteen step types are supported:
+
+- `robot_task`: executes a robot task definition by `taskDefId` (asynchronous submit, tracked to a terminal state via the robot task run; failure / timeout / cancellation all fail the step); optional `config.goal` overrides the definition's goal (JSON object, string values support template variables);
+- `write_point`: writes values to points on one device (through the control service; gated by `control.enabled`, protocol `Writable` and point write permission);
+- `delay`: waits `durationMs` milliseconds;
+- `wait_point`: waits for points to satisfy a DNF condition (`config.conditions.groups[].conditions[]`, `{addressId, op, values}`; AND within a group, OR across groups; comparison semantics match event trigger rules). Only collection records arriving after the step started count; stale samples (older than 3 collection intervals) or unavailable quality count as unsatisfied. Completes when matched, with output containing `matchedAtMs` and the sample snapshot; default timeout 5 minutes;
+- `script`: runs `function run(ctx)` in a goja sandbox; `ctx` exposes `run` (run info), `params` (trigger parameters), `steps` (completed step outputs) and `log(...)`. A thrown exception fails the step; a returned object becomes the step output (non-object values go under `result`). Default timeout 2 seconds (also the script interrupt deadline); syntax is validated on save;
+- `sub_flow`: calls another enabled flow definition (`config.flowId`, optional `params` JSON object, `wait` defaults to `true`). With `wait=true` the step stays `RUNNING` and polls via `externalRef` (the child run ID) until a terminal state: on success the output contains `flowRunId`, `context` and the child's `steps` (parent templates can reference `steps.<childStep>.steps.<stepId>`); on failure the child's failure reason is passed through. With `wait=false` the child is created and the step succeeds immediately. A flow cannot call itself or form cyclic calls (validated on save); cancelling / timing out the parent best-effort cancels the child; after restart the step resumes tracking via `externalRef`;
+- `http`: performs one HTTP request (`method` defaults to GET; supports GET/POST/PUT/PATCH/DELETE/HEAD; `url` accepts only http/https; optional `headers`, `body`, `successStatus` status code array). By default 2xx is success; non-2xx or network errors fail the step; the response body is read up to 64 KiB and outputs `statusCode`, `body`, plus `json` when the body is valid JSON; default timeout 10 seconds;
+- `notify`: sends a notification synchronously through alarm webhooks (`webhookId` empty = all enabled alarm webhooks; `title` is the notification target name, `content` required, `level` defaults to `warning`). The message uses the "flow notification" title and reuses the alarm webhook platform payload formats (DingTalk/WeCom/Feishu/custom); send failures fail the step (output contains `sent`/`failed`/`webhookIds`); default timeout 15 seconds;
+- `condition` (condition branching): config `{"expr":"<template expression>"}`. The expression uses the same Go `text/template` syntax as parameter templates (`params` / `steps` / `run`), and the rendered result must be boolean text (`true`/`false`; `1`/`0`, `yes`/`no`, `on`/`off` also accepted), otherwise the step fails. True follows `next`; false follows the step-level `elseNext` (empty ends the flow successfully). The two paths may merge on the same step (sequential branch, no join needed; steps on the untaken path produce no records). `elseNext` is only valid on `condition` steps and still must satisfy acyclicity and full reachability; step output is `{"result": true|false}`. `condition` is not allowed inside `fork` branches (branches must stay a single linear path). Default timeout 2 seconds;
+- `fork` / `join` (parallel branches): `fork` configures `{"branches":["<branch start step id>",...],"join":"<join step id>"}` and completes immediately, clearing the main cursor (`fork.next` must be empty); each branch starts at its start step and runs independently along `next` until it reaches the `join` step; steps may not overlap across branches, branches may not nest fork/join or configure `onFailure`. `join` configures `{"forkId":"<fork step id>","mode":"all|any"}` (`all` default): `all` continues only when every branch reaches the join — any branch failure fails the join and cancels the remaining running branches; `any` continues as soon as any branch arrives and cancels the rest, failing the join only if every branch failed. Branch step outputs merge into the flow context `steps` as usual; branch step records carry a `branchId` (`<forkId>#<index>`);
+- `for_each` (batch iteration): config `{"flowId":"<child flow id>","items":<array or array template>,"params":{...},"parallel":1,"continueOnError":false}` starts one child flow run per `items` entry (up to 20 items, concurrency 1–8, default 1); child parameters are `params` (rendered from parent params) plus `item`/`index`/`total`. `items` can be a JSON array (strings inside support templates) or template text (e.g. JSON array output via the `json` function). Step output is `total`/`succeeded`/`failed`/`results[]` (each item has `index`/`flowRunId`/`status` and, for successful children, `steps`). By default any failed child fails the step; with `continueOnError=true` the remaining iterations continue and failures are only summarized in the output. Progress is stored in the step's `externalRef`; after a gateway restart tracking resumes; cancel/timeout best-effort cancels all children. Like `sub_flow`, `for_each` validates that the target flow exists and is enabled and rejects self-reference and cyclic calls.
+- `action_goal` (native robot action): submits a goal directly to the device protocol action (`driver.Actioner`) without a pre-created task definition, reusing robot task run tracking to a terminal state. Config `{"deviceId":"<target device id>","actionName":"<action name>","goal":{...},"taskTimeoutMs":0,"statusAddressId":"","cancelAddressId":""}`; `goal` is optional (JSON object, string values support templates) — empty hands control to the driver goal template.
+
+String fields in some step configs (`write_point`'s `value`, `robot_task`'s `goal`, `sub_flow`'s `params`, `http`'s `url`/`headers`/`body`, `notify`'s `title`/`content`/`level`, `condition`'s `expr`) support parameter templates: Go `text/template` syntax with variables `params` (trigger parameters), `steps` (completed step outputs, e.g. `steps.<stepId>.robotTaskRunId`) and `run` (current run info `id`/`flowId`/`flowName`/`source`/`operator`), plus a `json` function that serializes a value to a JSON string. Missing keys fail the step. Template syntax is validated when saving the definition; reference existence is checked at run time. When an event trigger rule starts a flow, the flow parameters automatically include `conditions` (a flat list of trigger-time conditions with `addressId`/`addressName`/`value`/`op`/`sampledAt`, etc.) and `values` (map of point ID / name to sample value), which templates can reference directly.
+
+Steps are chained explicitly via `next` (empty ends the flow after the step succeeds; a `condition`'s false branch is specified by the step-level `elseNext`), and `onFailure` names the failure branch entry (the flow still ends as `FAILED` after the failure branch finishes). A definition may declare flow-level exclusive resources `resources` (string array) and `resourcePolicy` (`queue` default — wait in line / `reject` — fail immediately): all resource names are claimed atomically before a run enters `RUNNING` and released when it ends or is cancelled; a `PENDING` run's `message` is `等待资源: ...` while resources are held. Example definition:
+
+```json
+{
+  "name": "CNC load/unload flow",
+  "definition": {
+    "resources": ["robot-a"],
+    "resourcePolicy": "queue",
+    "steps": [
+      {"id": "load", "type": "robot_task", "config": {"taskDefId": "<task definition id>"},
+       "next": "done_wait", "onFailure": "fault", "timeoutMs": 180000},
+      {"id": "done_wait", "type": "wait_point",
+       "config": {"conditions": {"groups": [{"conditions": [
+         {"addressId": "<done bit id>", "op": "eq", "values": ["1"]}]}]}},
+       "next": "allow", "timeoutMs": 600000},
+      {"id": "allow", "type": "write_point",
+       "config": {"deviceId": "<PLC device id>", "items": [{"deviceAddressId": "<continue bit id>", "value": "1"}]}},
+      {"id": "fault", "type": "write_point",
+       "config": {"deviceId": "<PLC device id>", "items": [{"deviceAddressId": "<fault bit id>", "value": "1"}]}}
+    ]
+  }
+}
+```
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| POST | `/openApi/flowDef/create` | Create a flow definition (`name`/`description`/`status`/`definition`) |
+| POST | `/openApi/flowDef/update` | Update a flow definition (full-object replacement, `id` required; `version` +1) |
+| POST | `/openApi/flowDef/delete` | Delete a flow definition (`{"id":"..."}`; rejected when referenced by a trigger rule, schedule or alarm trigger; historical runs are kept) |
+| GET | `/openApi/flowDef/page` | Flow definition paging (`page`/`size` required, `name`/`status` optional) |
+| GET | `/openApi/flowDef/get?id=` | Flow definition detail (includes resolved `steps`, `resources`, `resourcePolicy` and `wait_point` condition point metadata `conditionAddresses`) |
+| POST | `/openApi/flowRun/execute` | Execute a flow (`{"flowId":"...","params":{...}}`, write endpoint; disabled flows are rejected) |
+| GET | `/openApi/flowRun/page` | Flow run paging (`page`/`size` required, `status`/`flowId`/`flowName` optional) |
+| GET | `/openApi/flowRun/get?id=` | Flow run detail (includes `steps` step run records and the `definitionSteps` definition snapshot) |
+| GET | `/openApi/flowRun/events?runId=` | Flow run state-transition events (optional `limit`, default 100, max 500) |
+| POST | `/openApi/flowRun/cancel` | Cancel a run (`{"id":"<runId>"}`; running robot tasks are best-effort cancelled) |
+
+Run states: `PENDING` / `RUNNING` / `SUCCEEDED` / `FAILED` / `CANCELLED`. Step run `status`: `RUNNING` / `SUCCEEDED` / `FAILED` / `CANCELLED`; asynchronous steps record their external handle in `externalRef` (`robot_task` = robot task run ID, `sub_flow` = child flow run ID).
+After a gateway restart: `robot_task` / `sub_flow` steps resume tracking via `externalRef`, `wait_point` steps keep waiting for fresh samples, and all other in-flight steps fail and enter the failure branch; `PENDING` runs continue to be scheduled.
+
+Event trigger rules can also launch flows: rule field `actionType` set to `flow` with `flowId` pointing to an enabled flow definition; a condition rising edge creates one flow run (`source=trigger`). A flow referenced by any trigger rule cannot be deleted (`44008`).
+
+Built-in limits for parallel branches: step IDs are unique within a flow (`flow_step_run(run_id, step_id)` unique), at most 8 branches; `fork` and `join` must be paired one-to-one; branch steps do not support `onFailure` and cannot contain `condition`; nested fork/join inside branches is not supported yet.
+
+### 4.26 Flow Schedules (cron)
+
+Periodically start a flow definition on a 5-field cron expression (minute hour day-of-month month day-of-week, gateway local time): when due, a flow run is created with `source=cron` and `operator=<schedule name>`, merging `scheduleId` / `scheduleName` / `firedAt` into the flow parameters (overriding same-named keys in the schedule's params). Supports `*`, lists, ranges and steps (`*/5`, `a-b/n`); months/weekdays accept English abbreviations; Sunday is `0` or `7`; when both day-of-month and day-of-week are restricted, the classic cron "OR" semantics apply. Triggers missed while the gateway was down are not replayed; after restart the next trigger is computed from the current time.
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| POST | `/openApi/flowSchedule/create` | Create a schedule (`name`/`description`/`flowId`/`cronExpr`/`params`/`status`) |
+| POST | `/openApi/flowSchedule/update` | Update a schedule (full-object replacement, `id` required; last-fire info is kept) |
+| POST | `/openApi/flowSchedule/delete` | Delete a schedule (`{"id":"..."}`; historical flow runs are kept) |
+| GET | `/openApi/flowSchedule/page` | Schedule paging (`page`/`size` required, `name`/`flowId`/`status` optional) |
+| GET | `/openApi/flowSchedule/get?id=` | Schedule detail (includes `nextFireAtMs` computed on the fly) |
+
+Schedule responses include last-fire observability fields: `lastFiredAtMs` (scheduled fire time), `lastRunId`, `lastError`. A flow definition referenced by a schedule cannot be deleted (`44009`).
+
+### 4.27 Flow Alarm Triggers
+
+When an alarm event occurs (device / push channel offline, point quality, point threshold and recoveries), the configured filters start the specified flow run: the engine creates a run with `source=alarm` and `operator=<trigger name>`, merging `alarmId` / `alarmType` / `targetId` / `targetName` / `targetType` / `level` / `content` / `status` / `firstOccurTime` / `lastOccurTime` / `clearTime` / `occurredAt` plus `alarmTriggerId` / `alarmTriggerName` into the flow parameters (overriding same-named keys in `params`). `onStatus` takes `active` (alarm raised, default) / `cleared` (alarm recovered) / `any`; empty arrays for `alarmTypes` (`offline`/`quality`/`threshold`/`recover`), `targetTypes` (`device`/`channel`/`point`/`point_threshold`) and `levels` mean no restriction on that dimension. The engine only enqueues alarm events non-blockingly so the alarm state machine is never slowed down; CRUD changes hot-reload immediately.
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| POST | `/openApi/flowAlarmTrigger/create` | Create an alarm trigger (`name`/`description`/`flowId`/`onStatus`/`alarmTypes`/`targetTypes`/`levels`/`params`/`status`) |
+| POST | `/openApi/flowAlarmTrigger/update` | Update an alarm trigger (full-object replacement, `id` required; last-fire info is kept) |
+| POST | `/openApi/flowAlarmTrigger/delete` | Delete an alarm trigger (`{"id":"..."}`; historical flow runs are kept) |
+| GET | `/openApi/flowAlarmTrigger/page` | Alarm trigger paging (`page`/`size` required, `name`/`flowId`/`status` optional) |
+| GET | `/openApi/flowAlarmTrigger/get?id=` | Alarm trigger detail |
+
+Responses include last-fire observability fields: `lastFiredAtMs`, `lastRunId`, `lastError`. A flow definition referenced by an alarm trigger cannot be deleted (`44013`).
+
 ## 5. Error Code Reference
 
 The error codes the public API may return are listed below (the complete list is in this section; other internal error codes never appear in public APIs):
@@ -2013,6 +2190,36 @@ The error codes the public API may return are listed below (the complete list is
 | `40037` | 200 | Control write failed (link error, state unknown) | Read back / verify on site before retrying with a new `requestId` |
 | `40038` | 200 | Control writes are too frequent | Back off per the device/point rate limit and retry |
 | `40039` | 200 | The thing-model property bound to this point is read-only | The bound property's `access_mode` must be `W` or `RW`; change it or unbind, then retry |
+| `40040` | 200 | The protocol does not support robot actions | The plugin does not declare `Actions`; use point mode or switch plugins |
+| `43001` | 200 | Robot task not found | Check the task ID |
+| `43002` | 200 | Task target device not found or disabled | Check `targetDeviceId` / `targetDeviceCode` and device status |
+| `43003` | 200 | The target device already has an unfinished task | Wait for the current task to finish or cancel it first |
+| `43004` | 200 | Invalid status/command point referenced by the task | The status point must be readable and the command points writable on the target device |
+| `43005` | 200 | Invalid robot task parameters | Fix the type, timeout or point references per msg |
+| `43006` | 200 | The task has no cancel point configured | A running task cannot be cancelled; wait or handle it on the device |
+| `43007` | 200 | Task not found or already finished | Only `PENDING`/`RUNNING` tasks can be cancelled |
+| `43008` | 200 | The target device's protocol does not support robot actions | The plugin does not declare `Actions`; use point mode or switch plugins |
+| `43009` | 200 | Task name already exists | Task definition names are globally unique — choose another name |
+| `43010` | 200 | Task definition not found | `taskDefId` does not exist or has been deleted |
+| `43011` | 200 | Task definition is referenced by a flow | Remove the reference from the flow definition first |
+| `44001` | 200 | Flow definition not found | `flowId` does not exist or has been deleted |
+| `44002` | 200 | Flow name already exists | Flow names are globally unique — choose another name |
+| `44003` | 200 | Flow is not enabled | The flow has `status=0`; enable it before executing |
+| `44004` | 200 | Invalid flow parameters or definition | Fix the definition structure (step types, cyclic references, etc.) or parameters per msg |
+| `44005` | 200 | Invalid flow step configuration | Check the devices, point write permissions or robot task definitions referenced by the step |
+| `44006` | 200 | Flow run not found | Check the run ID |
+| `44007` | 200 | Flow run not found or already finished | Only `PENDING`/`RUNNING` flow runs can be cancelled |
+| `44008` | 200 | Flow is referenced by an event trigger rule | Edit or delete the trigger rule that references this flow first |
+| `44009` | 200 | Flow is referenced by a schedule | Edit or delete the schedule that references this flow first |
+| `44010` | 200 | Schedule not found | Check the schedule ID |
+| `44011` | 200 | Schedule name already exists | Schedule names are globally unique — choose another name |
+| `44012` | 200 | Invalid schedule parameters | Fix the cron expression, target flow or parameters per msg |
+| `44013` | 200 | Flow is referenced by an alarm trigger | Edit or delete the alarm trigger that references this flow first |
+| `44014` | 200 | Alarm trigger configuration not found | Check the trigger ID |
+| `44015` | 200 | Alarm trigger configuration name already exists | Trigger names are globally unique — choose another name |
+| `44016` | 200 | Invalid alarm trigger configuration | Fix the trigger timing, filter dimensions or parameters per msg |
+| `44017` | 200 | Flow is referenced by another flow's sub-flow step | Remove it from the referencing flow (`sub_flow` / `for_each`) first, then delete |
+| `44018` | 200 | Flow definition was modified by someone else | Re-fetch the flow definition and retry (optimistic-lock version conflict) |
 | `10001` | 200 | Thing-model/property entry validation failed (per item) | Fix the name, enum value, length or count limit per `models[].errorMessage` |
 | `41001` | 200 | Thing-model name already exists, or duplicate `code` in a batch (per item) | Model names are globally unique — rename, or fix the duplicate `code` |
 | `41003` | 200 | Duplicate property identifier in a batch (per item) | The same `identifier` may appear only once per model per batch |

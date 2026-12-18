@@ -31,7 +31,7 @@
 >
 > 手边没有 PLC？可先用 [`backend/cmd/loadtest`](backend/cmd/loadtest/README.md) 自带的假 PLC 跑通完整链路。
 
-**适用场景**：中小产线、单机部署、Windows 工控机；西门子、三菱、欧姆龙、罗克韦尔、OPC UA、DL/T 645 电表、IEC 60870-5-104 变电站、ABB / FANUC / ROS 2 机器人。暂不覆盖 IEC 61850 / BACnet / CAN、RabbitMQ / MySQL / PostgreSQL 等下游、集群 HA 与规则引擎（欢迎提 Issue）。
+**适用场景**：中小产线、单机部署、Windows 工控机；西门子、三菱、欧姆龙、罗克韦尔、OPC UA、DL/T 645 电表、IEC 60870-5-104 变电站、ABB / FANUC / ROS 2 机器人。暂不覆盖 IEC 61850 / BACnet / CAN、RabbitMQ / MySQL / PostgreSQL 等下游、集群 HA 与可视化组态（欢迎提 Issue）。
 
 ## 核心特性
 
@@ -40,7 +40,7 @@
 - **多通道外发**：`mqtt` / `http` / `kafka` / `tdengine-v3` / `influxdb-v3` / `iotdb-v2`，同类型可建多条实例；消息类通道支持自定义映射载荷。
 - **MQTT 订阅入时序库**：订阅外部 MQTT 的 JSON 报文，经内置映射或 JS 脚本转换为采集记录，写入 TDengine / InfluxDB / IoTDB。
 - **工业设备协同与任务调度**：机器人任务管理（动作 / 点位双模式、执行快照与重放）与流程编排引擎（13 种步骤、并行分支、批量子流程、DAG 画布），由事件规则、cron 定时与报警触发——网关从数据采集延伸到设备协同。见[变更说明](docs/robot-task-scheduling.md)。
-- **Web 控制台与开放接口**：设备对象、地址标签、协议、通道、订阅、报警、日志、密钥管理，中英双语；`/openApi/*` 供 MES / ERP 对接。可注册为 Windows 服务 / Linux systemd，开机自启、崩溃自动拉起。
+- **Web 控制台与开放接口**：设备对象、设备点位、协议、通道、订阅、报警、日志、密钥管理，中英双语；`/openApi/*` 供 MES / ERP 对接。可注册为 Windows 服务 / Linux systemd，开机自启、崩溃自动拉起。
 
 ## 系统架构
 
@@ -122,11 +122,11 @@ docker compose up -d --build    # 构建并后台启动；logs -f 跟踪日志�
 
 ## 升级须知（破坏性变更）
 
-协议驱动全部为进程外插件后，**主二进制与 `plugins/` 成对发行、成对替换**：两者的 `driversdk.APIVersion` 必须一致（不匹配会在握手阶段被拒绝加载）；本次改造未改动数据库，成对换回旧版本即可完整回滚。配对矩阵见[版本兼容性](docs/version-compatibility.md)，细节见[详细说明](docs/details.md#升级须知完整)。
+协议驱动全部为进程外插件后，**主二进制与 `plugins/` 成对发行、成对替换**：两者的 `driversdk.APIVersion` 必须一致（不匹配会在握手阶段被拒绝加载）。当前 v1.0.0 依赖 SDK v0.9.0 与官方驱动 v0.8.0，线协议 `APIVersion` 为 6（本次未进位，v0.9.0 的插件无需重编）；同一 `APIVersion` 内把主二进制与 `plugins/` 成对换回旧版本即可回滚。配对矩阵见[版本兼容性](docs/version-compatibility.md)，细节见[详细说明](docs/details.md#升级须知完整)。
 
 ## 开放接口
 
-外部系统凭「密钥管理」生成的密钥调用（请求头 `X-Api-Key`）：`GET /openApi/device/page`（设备分页查询）、`GET /openApi/deviceAddress/page`（设备地址分页查询，按设备 ID）。
+外部系统凭「密钥管理」生成的密钥调用（请求头 `X-Api-Key`），覆盖设备 / 点位查询、报警明细、实时快照、控制下发、配置同步、设备扫描、机器人任务与流程编排等接口；完整契约、版本记录与错误码总表见[开放接口文档](backend/docs/openApi.md)（控制台「开放接口密钥」页的文档入口 `/openApiSecret/doc` 可查看在线版）。
 
 ## 配置说明
 
@@ -147,6 +147,7 @@ docker compose up -d --build    # 构建并后台启动；logs -f 跟踪日志�
 | [版本兼容性](docs/version-compatibility.md) | 网关 / 官方驱动 / SDK 的发行配对矩阵与升级回滚规则 |
 | [技术规范](backend/specs/README.md) | 分层架构、目录结构、开发规范 |
 | [推送载荷契约](backend/specs/push-payload.md) · [订阅解析器规范](backend/specs/parser-plugins.md) | 外发字段语义与解析约定；映射 DSL / goja 脚本契约 |
+| [开放接口文档](backend/docs/openApi.md) | `/openApi/*` 对外契约、版本记录与错误码总表（含机器人任务与流程编排） |
 | [采集容量压测报告](backend/cmd/loadtest/README.md) | 各协议可承载的设备/点位容量与调优建议（[EN](backend/cmd/loadtest/README.en.md)） |
 | [安全策略](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) | 漏洞报告、提 Issue / PR、版本变更 |
 

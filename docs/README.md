@@ -9,7 +9,7 @@
 | 你是 | 建议顺序 |
 |---|---|
 | **第一次部署** | [README](../README.md) → [快速开始](../README.md#快速开始) → [安全策略](../SECURITY.md)（部署加固） |
-| **对接下游系统（MES / ERP / 时序库）** | [推送载荷契约](../backend/specs/push-payload.md) → [开放接口](../README.md#开放接口) |
+| **对接下游系统（MES / ERP / 时序库）** | [推送载荷契约](../backend/specs/push-payload.md) → [开放接口文档](../backend/docs/openApi.md) |
 | **开发一个新协议驱动** | [驱动插件指南](driver-plugins.md) → [点位扫描契约](../backend/specs/device-scan.md) → [贡献指南](../CONTRIBUTING.md) |
 | **评估容量 / 选型** | [采集容量压测报告](../backend/cmd/loadtest/README.md) → [容量测试结论](../backend/specs/capacity-testing.md) |
 | **要改本项目源码** | [backend/CLAUDE.md](../backend/CLAUDE.md) → [技术规范](../backend/specs/README.md) → [贡献指南](../CONTRIBUTING.md) |
@@ -36,6 +36,8 @@
 | [CLA.md](../CLA.md) / [LICENSE](../LICENSE) | 贡献者许可协议 / AGPL-3.0 许可证 | 中文 / English |
 | [backend/specs/](../backend/specs/) | 分层架构、目录结构、开发规范、断联报警、局域网发现、设备/点位扫描、推送载荷契约、MQTT 订阅解析器 | 中文（部分有 EN） |
 | [backend/docs/parser-scripts.md](../backend/docs/parser-scripts.md) | MQTT 订阅脚本解析器：写法、`msg` / `ctx` API 与限制 | 中文 |
+| [backend/docs/openApi.md](../backend/docs/openApi.md) | `/openApi/*` 对外开放接口文档：契约、版本记录与错误码总表（含机器人任务与流程编排） | 中文 / [English](../backend/docs/openApi.en.md) |
+| [backend/docs/apiCatalog.md](../backend/docs/apiCatalog.md) | 全量 HTTP 接口台账：只读 / 编辑分类与 `/agentApi` 调用面，面向 dsh 与 Agent 调用 | 中文 |
 | [backend/cmd/loadtest/](../backend/cmd/loadtest/) | 各协议容量压测的方法、矩阵与读数 | 中文 / English |
 | [backend/CLAUDE.md](../backend/CLAUDE.md) | 后端开发约定（改代码前必读） | 中文 |
 
@@ -68,6 +70,8 @@
 | [Capacity load-test report](../backend/cmd/loadtest/README.en.md) | Benchmark method, matrix and readings | English |
 | [Subscription parser spec](../backend/specs/parser-plugins.md) | Contract, limits and hot-reload semantics for the built-in mapping DSL and goja scripts | Chinese |
 | [Subscription script guide](../backend/docs/parser-scripts.md) | Writing script parsers: `msg` / `ctx` API and examples | Chinese |
+| [Public API documentation](../backend/docs/openApi.md) | `/openApi/*` contract, version history and error-code reference (incl. robot tasks and flow orchestration) | Chinese / [English](../backend/docs/openApi.en.md) |
+| [API catalog](../backend/docs/apiCatalog.md) | Full HTTP endpoint inventory (read-only / edit) and the `/agentApi` surface for dsh / agent callers | Chinese |
 | [Engineering specs](../backend/specs/) | Architecture, directory layout, coding standards, alarms, discovery, point scan, subscription parsers | Chinese (partly EN) |
 
 > Documents under `backend/specs/` that have an English counterpart cross-link each other at the top. Chinese-only documents are marked `(中文)` where they are referenced from the English README.

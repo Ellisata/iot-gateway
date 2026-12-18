@@ -3,6 +3,12 @@
 > 分析对象：`D:\code\汉得\iot-gateway-premium`（工业 IoT 数据采集网关，AGPL-3.0）
 > 分析方式：只读静态分析 + 对**正在运行的实例**（`http://127.0.0.1:9082`）做只读实测
 > 分析日期：2026-09-30
+> **2026-12-18 更新（v1.0.0）**：协议数现为 18（新增 `IEC104`、`ROS2.Bridge`），官方驱动 12 个
+> （v0.8.0，SDK v0.9.0，线协议 `APIVersion` 6）；`/agentApi` 领域接口现为 150 条（新增
+> `GET /deviceScan/topicCapability`、`POST /deviceScan/listTopics` 等）；机器人任务与流程编排
+> （`/robotTaskDef/*`、`/flowDef/*`、`/flowRun/*`、`/flowSchedule/*`、`/flowAlarmTrigger/*`）
+> 已上线但**刻意不镜像**到 `/agentApi`（只走管理端 JWT 或 `/openApi`）；`/backup/*` 同样不镜像。
+> 路径、计数与能力分类以 [apiCatalog.md](apiCatalog.md) 与 `/agentApi/__surface` 实测为准。
 > 所有结论均附源码相对路径与行号，可逐条核对。
 
 ---

@@ -2,7 +2,7 @@
 
 > 适用于三个仓库：网关主程序 [`iot-gateway-premium`](../README.md)、官方驱动
 > [`iot-gateway-drivers`](https://github.com/Ellisata/iot-gateway-drivers)、驱动 SDK
-> [`iot-gateway-sdk`](https://github.com/Ellisata/iot-gateway-sdk)。最后更新：2026-12-11。
+> [`iot-gateway-sdk`](https://github.com/Ellisata/iot-gateway-sdk)。最后更新：2026-12-18。
 
 ## 1. 结论
 
@@ -22,9 +22,9 @@
 
 | 版本 | 真源 | 当前值 | 参与兼容判定 |
 |---|---|---|---|
-| 网关发行版本 | git tag；构建脚本以 `-X main.version` 注入，写入 `iot_gateway.firmware_version` 并随局域网发现广播 | `v0.9.0` | 否 |
-| 官方驱动发行版本 | 仓库根的 `drivers.version`；构建时经 `-X main.version` 写入每个插件的 `Meta.Version` | `v0.7.0` | 否 |
-| 驱动 SDK 版本 | 网关 `backend/go.mod`、驱动仓库 `go.mod` | `v0.7.1` | 否 |
+| 网关发行版本 | git tag；构建脚本以 `-X main.version` 注入，写入 `iot_gateway.firmware_version` 并随局域网发现广播 | `v1.0.0` | 否 |
+| 官方驱动发行版本 | 仓库根的 `drivers.version`；构建时经 `-X main.version` 写入每个插件的 `Meta.Version` | `v0.8.0` | 否 |
+| 驱动 SDK 版本 | 网关 `backend/go.mod`、驱动仓库 `go.mod` | `v0.9.0` | 否 |
 | 线协议版本 | `driversdk.APIVersion`（[SDK 源码](https://github.com/Ellisata/iot-gateway-sdk/blob/main/driversdk/meta.go)） | `6` | **是，必须相等** |
 | 帧魔数 | `pluginwire.FrameMagic`（[SDK 源码](https://github.com/Ellisata/iot-gateway-sdk/blob/main/pluginwire/wire.go)） | `IGP2` | 是，流层第二道保护 |
 
@@ -60,6 +60,7 @@ IOT_GATEWAY_VERSION > 构建注入版本（非 dev）> default.yaml 的 gateway.
 | v0.8.6 | v0.6.1 | v0.6.0 | 5 | 10 / 16 | 点位级字节序布局（Modbus 与欧姆龙 FINS）、属性与点位严格 1:1、模型标识/属性标识符可改名、物模型复制与主从工作台；`APIVersion` 4 → 5，全部插件必须重编 |
 | v0.8.7 | v0.6.2 | v0.6.0 | 5 | 11 / 17 | IEC 60870-5-104 驱动（设备扫描 / 点位扫描 / 控制下发）、设备扫描结果去掉「连接配置」列 |
 | v0.9.0 | v0.7.0 | v0.7.1 | 6 | 12 / 18 | ROS 2 驱动（事件推送 / 源端时间戳 / 设备与点位扫描 / 控制服务）、驱动事件推送与源端时间戳、过期质量子码 `QualityBadStale`；`APIVersion` 5 → 6，全部插件必须重编 |
+| v1.0.0 | v0.8.0 | v0.9.0 | 6 | 12 / 18 | 机器人任务管理与任务调度引擎（流程编排 / 定时调度 / 报警触发 / DAG 画布）、ROS 2 设备表单读取 topic 列表（`TopicList` / `listTopics`）、ROS 2 Action 驱动支持；`APIVersion` 保持 6，v0.9.0 插件无需重编 |
 <!-- END compat-matrix -->
 
 维护规则：
@@ -87,7 +88,7 @@ IOT_GATEWAY_VERSION > 构建注入版本（非 dev）> default.yaml 的 gateway.
 |---|---|---|---|
 | v0.1.x – v0.5.x | 4 | 任意 `APIVersion = 4` 的网关（当前即 v0.3.0 – v0.8.5） | `APIVersion ≠ 4` 的网关 |
 | v0.6.x | 5 | 任意 `APIVersion = 5` 的网关（当前即 v0.8.6 – v0.8.7） | `APIVersion ≠ 5` 的网关 |
-| v0.7.x | 6 | 任意 `APIVersion = 6` 的网关（当前即 v0.9.0 起） | `APIVersion ≠ 6` 的网关 |
+| v0.7.x – v0.9.x | 6 | 任意 `APIVersion = 6` 的网关（当前即 v0.9.0 起，含 v1.0.0） | `APIVersion ≠ 6` 的网关 |
 
 补充：
 
@@ -99,11 +100,19 @@ IOT_GATEWAY_VERSION > 构建注入版本（非 dev）> default.yaml 的 gateway.
   新增字段当成尾随字节并在 `Done()` 处报错，所以跨 5 不存在混跑，全部插件必须重编。
 - 官方驱动 v0.7.0 用 SDK v0.7.1 构建，`APIVersion` 为 6，落在第三行；随包新增
   ROS 2 驱动（`ROS2.Bridge`、`iot-driver-ros2`），插件数 11 → 12、协议数 17 → 18。
+- 官方驱动 v0.8.0 用 SDK v0.9.0 构建，`APIVersion` 保持 6，同样落在第三行；为 ROS 2
+  驱动新增 `listTopics`（表单读取 topic 列表，经可选能力 `Meta.Protocols[].TopicList`
+  声明）与 Action 支持（`actions` 配置，供机器人任务动作模式使用）。插件 / 协议数
+  不变（12 / 18）。
 - SDK v0.7.0 起 `APIVersion` 为 6，进位原因是 read 应答新增源端时间戳
   （`TimestampMS`，位置式二进制载荷尾部一个 varint），旧插件会在 `Done()` 处报错。
   同一版本还包含事件推送（`driver.Streamer`、`stream.*`），它是**纯增量**能力
   （旧网关不声明也不调用），不参与本次进位。SDK v0.7.1 追加过期质量子码
   `QualityBadStale`（子码 4），同样不改线协议。
+- SDK v0.8.0 / v0.9.0 均为**纯增量**，`APIVersion` 保持 6：v0.8.0 新增可选的长任务
+  动作能力（`driver.Actioner`，线协议新增 `action.send` / `action.cancel` /
+  `action.status`）；v0.9.0 新增可选的 `Meta.Protocols[].TopicList` + `listTopics`。
+  两者都只在协议声明了对应可选能力时才派发 RPC，旧网关不调用、旧插件不声明时行为不变。
 - SDK v0.4.0 新增的 `DiscoverySpec.Transport` 是**可选字段**，不递增 `APIVersion`：
   旧插件不带该字段时网关跳过 TCP 预筛，行为与 v0.3.x 一致。
 - SDK v0.5.0 新增的 `driver.CanonicalSerialPort`、`driversdk/serialbus`、
@@ -157,13 +166,13 @@ IOT_GATEWAY_VERSION > 构建注入版本（非 dev）> default.yaml 的 gateway.
 1. **网关启动日志**（启动时打印解析后的版本与插件线协议版本）：
 
    ```
-   application starting... (version v0.9.0, plugin APIVersion 6)
+   application starting... (version v1.0.0, plugin APIVersion 6)
    ```
 
 2. **插件加载日志**（每个插件一条，版本来自 `Meta.Version`）：
 
    ```
-   pluginhost: 已加载插件 iot-driver-modbus（协议 ModBus.TCP, ModBus.RTU，scope modbus，版本 v0.7.0，sha256 ...）
+   pluginhost: 已加载插件 iot-driver-modbus（协议 ModBus.TCP, ModBus.RTU，scope modbus，版本 v0.8.0，sha256 ...）
    ```
 
 3. **网关身份 / 局域网发现**：`iot_gateway.firmware_version` 与广播报文里的
@@ -173,16 +182,16 @@ IOT_GATEWAY_VERSION > 构建注入版本（非 dev）> default.yaml 的 gateway.
 
    ```json
    {
-     "gateway": "v0.9.0",
+     "gateway": "v1.0.0",
      "os": "windows",
      "arch": "amd64",
-     "buildTime": "2026-12-11T08:00:00Z",
-     "sdk": "v0.7.1",
+     "buildTime": "2026-12-18T08:00:00Z",
+     "sdk": "v0.9.0",
      "apiVersion": 6,
      "frameMagic": "IGP2",
-     "drivers": "v0.7.0",
+     "drivers": "v0.8.0",
      "plugins": [
-       {"name": "iot-driver-modbus", "version": "v0.7.0", "sha256": "..."}
+       {"name": "iot-driver-modbus", "version": "v0.8.0", "sha256": "..."}
      ]
    }
    ```

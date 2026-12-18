@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	openApiConfigVersion = "1.24"
+	openApiConfigVersion = "1.26"
 	cfgSyncVersion       = 1
 )
 

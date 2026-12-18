@@ -25,6 +25,7 @@
 | v1.8 | 2026-11-16 | `/openApi` 新增推送通道运行状态 `GET /openApi/pushChannel/status`（引擎内存快照，管理平台按网关聚合监控），见 [openApi.md](openApi.md) 4.22 |
 | v1.9 | 2026-11-27 | `/openApi` 新增推送通道最近报文 `GET /openApi/pushChannel/recentMessages`（引擎内存环形缓冲，最近 100 条 / 2 KiB 预览，管理平台通道监控），见 [openApi.md](openApi.md) 4.23 |
 | v1.10 | 2026-12-02 | 用户/账号接口**整组移出** `/agentApi`（`/profile`、`/user/password` 依赖 JWT 身份，`/user/login` 对 dsh 无用，`users` 增删改属账号管理）；领域接口数校正为 148（含清单 149），见 §0 |
+| v1.11 | 2026-12-18 | `/agentApi` 新增 `GET /deviceScan/topicCapability` 与 `POST /deviceScan/listTopics`（表单读取 topic 列表，`listTopics` 为 probe），领域接口数校正为 150（含清单 151）；机器人任务 / 流程编排 / 定时调度 / 报警触发接口只挂管理端与 `/openApi`，**刻意不镜像**到 `/agentApi`（见 §4.1） |
 
 ---
 
@@ -34,16 +35,20 @@
 
 | 通道 | 覆盖范围 | 认证方式 | Agent 友好度 |
 | ---- | -------- | -------- | ------------ |
-| **dsh 专用** `/agentApi/*` | **148 个领域接口**（含全部写操作，用户/账号接口除外） | **无任何鉴权**（出厂**关闭**，需在「运行开关」页开启 `agentApi.enabled`） | ★★★ 开启后直接可用 |
+| **dsh 专用** `/agentApi/*` | **150 个领域接口**（含全部写操作，用户/账号、备份与任务编排接口除外） | **无任何鉴权**（出厂**关闭**，需在「运行开关」页开启 `agentApi.enabled`） | ★★★ 开启后直接可用 |
 | **开放接口** `/openApi/*` | 只读查询 + 控制下发 + 物模型批量 upsert | 请求头 `X-Api-Key` | ★★★ 直接可用 |
 | **管理接口**（根路径） | 只读 + 全部编辑能力 | `Authorization: Bearer <JWT>` | ★ 需先完成 RSA-OAEP 登录 |
 
 **决策规则：**
 
-- **dsh 一律走 `/agentApi/*`** —— 它是为 dsh 专门准备的领域镜像（148 条），
-  **不需要任何凭据**。**用户/账号接口是例外，整组不镜像**：`/profile`、
-  `/user/password` 依赖 JWT 注入的身份（免鉴权分组里永远调不通），`/user/login`
-  对 dsh 无用途，`users` 的增删改属于账号管理动作 —— 需要它们时走 JWT 通道。
+- **dsh 一律走 `/agentApi/*`** —— 它是为 dsh 专门准备的领域镜像（150 条），
+  **不需要任何凭据**。**例外整组不镜像**：用户/账号接口（`/profile`、
+  `/user/password` 依赖 JWT 注入的身份，免鉴权分组里永远调不通，`/user/login`
+  对 dsh 无用途，`users` 的增删改属于账号管理动作）、`/backup/*`（备份包含明文凭据），
+  以及机器人任务与流程编排（`/robotTaskDef/*`、`/robotTaskRun/*`、`/flowDef/*`、
+  `/flowRun/*`、`/flowSchedule/*`、`/flowAlarmTrigger/*` —— 会向现场设备下发动作或
+  自动拉起流程执行，与 `control/write` 同级风险）—— 需要它们时走 JWT 通道，
+  机器人任务与流程编排也开放于 `/openApi`（`X-Api-Key`）。
 - `/agentApi` **出厂关闭**（`agentApi.enabled=false`）。关闭时整组返回 403
   （业务码 `10005`，包括清单端点与 `/agentApi/systemConfig/update`），
   必须在管理端登录后于「运行开关」页开启；开启是立即生效的。
@@ -57,7 +62,7 @@
 GET /agentApi/__surface        # 无需任何凭据
 ```
 
-它返回 **149 条**接口的分类（148 个领域接口 + 清单自身）**与逐条参数表**：
+它返回 **151 条**接口的分类（150 个领域接口 + 清单自身）**与逐条参数表**：
 
 ```json
 {
@@ -179,6 +184,9 @@ GET /agentApi/__surface        # 无需任何凭据
 
 > 用户/账号接口（`/user/*`、`/profile`、`/users*`、`/createUser`）**不在镜像内**，
 > 仍只走管理端 JWT —— 既因为它们大多依赖登录态，也因为账号管理不该暴露给免鉴权调用面。
+> 备份（`/backup/*`）与机器人任务 / 流程编排（`/robotTaskDef/*`、`/flowDef/*` 等）
+> 同样**不在镜像内**：前者含明文凭据，后者会向现场设备下发动作或自动拉起执行，
+> 只允许管理员 JWT 或开放接口（`X-Api-Key`）调用。
 
 **这个分组只在网关处于隔离工业内网、或 dsh 与网关同机时才成立。**
 若网关会暴露到不可信网络，必须先给它加回鉴权。
@@ -186,7 +194,7 @@ GET /agentApi/__surface        # 无需任何凭据
 **收回这个口子的方式**（无需改动任何路由注册）：
 删掉 [middleware/authMiddleware.go](../middleware/authMiddleware.go) 里的
 `agentApiPrefix` 常量与 `isPublicPath` 中对应的那一行 `HasPrefix` 判断即可
-—— `/agentApi` 下 148 条领域路由会立刻全部要求 JWT。
+—— `/agentApi` 下 150 条领域路由会立刻全部要求 JWT。
 设计取舍见 [router/agentApiRouter.go](../router/agentApiRouter.go) 文件头注释。
 
 **两个分组都是显式白名单**（`/openApi` 与 `/agentApi` 各自如此）：
@@ -208,7 +216,7 @@ GET /agentApi/__surface        # 无需任何凭据
 | GET | `/health` | 健康检查，返回 `{"status":"ok"}`（**裸 JSON，非统一信封**） | 真的无凭据 |
 | POST | `/user/login` | 登录换取 JWT（**账号密码需 RSA 加密**，见 §2.2） | 真的无凭据（登录本身不能要求已登录） |
 | GET | `/admin/*` | 内嵌 Vue 管理前端静态资源（SPA 回退 index.html） | 真的无凭据（只是静态文件） |
-| **ALL** | **`/agentApi/*`** | **dsh 调用面，148 条领域接口**（用户/账号接口除外） | **真的无凭据 —— 风险最高，见 §0** |
+| **ALL** | **`/agentApi/*`** | **dsh 调用面，150 条领域接口**（用户/账号、备份与任务编排接口除外） | **真的无凭据 —— 风险最高，见 §0** |
 | ALL | `/openApi/*` | 对外只读接口 | **免的只是 JWT，仍要 `X-Api-Key`** |
 
 除上表外，其余接口都需要 JWT。
@@ -413,6 +421,7 @@ Agent 不应在无用户意图时自行调用。
 | GET | `/deviceScan/capabilities` | 扫描页初始化（协议+网段+开关） | — | `ScanCapabilitiesVO` |
 | GET | `/deviceScan/status` | 扫描任务状态 | `jobId`*, `withDevices` | `ScanJobVO` |
 | GET | `/deviceScan/pointCapability` | 协议点扫能力 | `protocolName`* | `PointCapabilityVO` |
+| GET | `/deviceScan/topicCapability` | 协议的「从设备读取 topic 列表」能力与规格（是否声明 `TopicList`） | `protocolName`* | `TopicCapabilityVO` |
 | GET | `/openApiSecret/list` | 开放接口密钥列表 | — | `[]OpenApiSecretVO` |
 | GET | `/openApiSecret/doc` | 开放接口文档 | — | HTML 字符串 |
 
@@ -432,6 +441,7 @@ Agent 调用前应先获得用户明确意图。
 | POST | `/deviceScan/continue` | 续扫**同一任务**的下一批（`jobId` 不变、结果累计）；重且慢 | `jobId`* | `ScanJobVO` |
 | POST | `/deviceScan/cancel` | 取消在跑的扫描 | `jobId`* | `data: null` |
 | POST | `/deviceScan/discoverPoints` | **同步 HTTP**，复用设备采集会话，最长 7 秒 | `deviceId`*, `options` | `PointScanResultVO` |
+| POST | `/deviceScan/listTopics` | 按表单当前连接配置经插件读取设备条目列表（ROS 2 topic 表单辅助查询，**同步 HTTP**，受同一点扫预算钳制） | `protocolName`*, `protocolJson`* | `TopicListResultVO` |
 | POST | `/alarmWebhook/testSend` | ⚠️ **真的发送一条报警消息到钉钉/企微/飞书** | 见 §4 说明 | `data: null` |
 
 > `POST /deviceScan/discoverPoints` 是**同步阻塞**调用：网关侧有 7000ms 硬钳制
@@ -679,6 +689,41 @@ Agent 调用前应先获得用户明确意图。
 逐行编辑的产物，服务端只做校验与去重；唯一的服务端权威是 `deviceId`（它决定协议，
 从而决定类型名怎么映射）。
 
+#### 机器人任务（管理端 JWT 与 `/openApi`，**不镜像 `/agentApi`**）
+
+| 方法 | 路径 | 用途 | 参数 |
+| ---- | ---- | ---- | ---- |
+| POST | `/robotTaskDef/create` | 创建任务定义 | `taskName`*(≤64), `targetDeviceId`/`targetDeviceCode`(二选一), `sourceDeviceId`, `actionName`(动作模式), `goal`, `statusAddressId`(点位模式必填), `items`(点位模式 1–50), `cancelAddressId`, `timeoutMs` |
+| POST | `/robotTaskDef/update` | 更新任务定义（整对象覆盖） | `id`* + 同上字段 |
+| 🗑 POST | `/robotTaskDef/delete` | **删除任务定义**（历史执行保留；被流程引用时 `43011`） | `id`* |
+| POST | `/robotTaskRun/execute` | 执行任务（按 `taskDefId` 或内联参数，异步下发） | `taskDefId` 或内联字段 |
+| POST | `/robotTaskRun/reExecute` | 按执行记录快照重新执行 | `id`* |
+| ⚠️ POST | `/robotTaskRun/cancel` | 取消执行（**请求而非保证**，以机器人终态为准） | `id`* |
+
+> 任务定义与执行分离、两种执行模式、状态机与终态映射见 [openApi.md](openApi.md) 4.24。
+> 这些路由**不镜像到 `/agentApi`**（会向机器人下发动作，与 `control/write` 同级风险），
+> 只允许管理员 JWT 或开放接口（`X-Api-Key`）调用。
+
+#### 流程编排 / 定时调度 / 报警触发（管理端 JWT 与 `/openApi`，**不镜像 `/agentApi`**）
+
+| 方法 | 路径 | 用途 | 参数 |
+| ---- | ---- | ---- | ---- |
+| POST | `/flowDef/create` | 创建流程定义（十三种步骤） | `name`*(≤64), `description`, `status`, `definition` |
+| POST | `/flowDef/update` | 更新流程定义（整对象覆盖；可选 `version` 做乐观锁） | `id`*, `version`, 其余同上 |
+| 🗑 POST | `/flowDef/delete` | **删除流程定义**（被触发规则 / 定时调度 / 报警触发 / 子流程引用时拒绝；历史执行保留） | `id`* |
+| GET | `/flowDef/resourceOptions` | 可选互斥资源名（`resources`）候选 | — |
+| POST | `/flowRun/execute` | 手动执行流程 | `flowId`*, `params` |
+| ⚠️ POST | `/flowRun/cancel` | 取消流程执行（尽力取消在跑机器人任务与子流程） | `id`* |
+| POST | `/flowSchedule/create` | 创建定时调度（5 段 cron，本地时区） | `name`*, `flowId`*, `cronExpr`*, `params`, `status` |
+| POST | `/flowSchedule/update` | 更新定时调度（整对象覆盖） | `id`*，其余同上 |
+| 🗑 POST | `/flowSchedule/delete` | **删除定时调度** | `id`* |
+| POST | `/flowAlarmTrigger/create` | 创建报警触发 | `name`*, `flowId`*, `onStatus`(active\|cleared\|any), `alarmTypes`, `targetTypes`, `levels`, `params`, `status` |
+| POST | `/flowAlarmTrigger/update` | 更新报警触发（整对象覆盖） | `id`*，其余同上 |
+| 🗑 POST | `/flowAlarmTrigger/delete` | **删除报警触发** | `id`* |
+
+> 步骤配置、模板参数与并行/条件限制见 [openApi.md](openApi.md) 4.25–4.27。
+> 与机器人任务同理，这些路由**不镜像到 `/agentApi`**（会自动拉起流程执行、写点位或下发动作）。
+
 ---
 
 ## 5. 错误码总表
@@ -703,6 +748,14 @@ Agent 调用前应先获得用户明确意图。
 | `40025` | 没有可扫描的目标 | |
 | `40026` | 扫描参数不合法 | |
 | `40027` | 该协议不支持点位扫描 | 与 40024 是**两件事**，别混 |
+| `40028` | 该协议不支持读取 topic 列表 | 表单辅助查询（`listTopics`），未声明 `TopicList` |
+| `40040` | 该协议不支持机器人动作 | 动作模式要求协议声明 `Actions`；可改用点位模式 |
+| `40063` / `40064` | 设备 / 点位已被事件触发规则引用 | 删除前先修改或删除相关规则，批量整批不删 |
+| `40065` | 设备下的采集组已被推送通道订阅 | 先从通道配置移除该组 |
+| `40066` | 触发规则引用的流程不存在或未启用 | 先修正触发规则的目标流程 |
+| `40067` / `40068` | 设备 / 点位已被流程引用 | 删除前先修改或删除相关流程 |
+| `43001`–`43011` | 机器人任务：不存在 / 设备未启用 / 设备忙 / 点位不合法 / 参数不合法 / 无法取消 / 任务已结束 / 协议不支持动作 / 名称已存在 / 定义不存在 / 定义被流程引用 | 详见 [openApi.md](openApi.md) 4.24 与 §5 |
+| `44001`–`44018` | 流程编排：定义 / 执行 / 定时调度 / 报警触发的存在性、名称冲突、参数校验、引用保护（`44008`/`44009`/`44013`/`44017`）与乐观锁冲突（`44018`） | 详见 [openApi.md](openApi.md) 4.25–4.27 与 §5 |
 | `50001`–`50005` | 协议名已存在 / 协议不存在 / 协议名不可修改 / 插件不在 / 插件未声明默认表单 | |
 | `60001`–`60003` | 推送通道名已存在 / 不存在 / 连通性测试失败 | |
 | `60011` / `60012` | 通道表单名已存在 / 不存在 | |
@@ -754,7 +807,7 @@ Agent 调用前应先获得用户明确意图。
    就是 dsh 的调用地址，无需任何凭据、无需登录流程。**用户/账号接口除外**（整组不镜像）。
    例：`GET /device/pageDevice` → `GET /agentApi/device/pageDevice`。
 2. **不要让 dsh 走 JWT 通道**：RSA 加密登录对 Agent 是纯粹的负担，
-   而 `/agentApi` 已覆盖 148 条领域接口，能力缺口只剩用户/账号管理。
+   而 `/agentApi` 已覆盖 150 条领域接口，能力缺口只剩用户/账号管理、备份与机器人任务 / 流程编排（后两者走 JWT 或 `/openApi`）。
 3. **调用编辑接口前**：把 §4.1 的两条高危提示写进 Agent 的工具描述里
    —— 尤其是「删除接口是 GET」这条，它是最容易造成不可逆损失的一个坑。
    无鉴权通道下这个坑的后果更重：**没有凭据这一层兜底，误调的门槛只剩工具描述**。

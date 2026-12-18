@@ -135,6 +135,15 @@
       "plugins": 12,
       "protocols": 18,
       "notes": "ROS 2 驱动（事件推送 / 源端时间戳 / 设备与点位扫描 / 控制服务）、驱动事件推送与源端时间戳、过期质量子码 `QualityBadStale`；`APIVersion` 5 → 6，全部插件必须重编"
+    },
+    {
+      "gateway": "v1.0.0",
+      "drivers": "v0.8.0",
+      "sdk": "v0.9.0",
+      "apiVersion": 6,
+      "plugins": 12,
+      "protocols": 18,
+      "notes": "机器人任务管理与任务调度引擎（流程编排 / 定时调度 / 报警触发 / DAG 画布）、ROS 2 设备表单读取 topic 列表（`TopicList` / `listTopics`）、ROS 2 Action 驱动支持；`APIVersion` 保持 6，v0.9.0 插件无需重编"
     }
   ]
 }

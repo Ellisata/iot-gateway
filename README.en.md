@@ -31,7 +31,7 @@ Polls PLCs and industrial devices on a schedule, ships with an embedded web admi
 >
 > No PLC at hand? Use the fake PLCs in [`backend/cmd/loadtest`](backend/cmd/loadtest/README.en.md) to exercise the full acquisition chain.
 
-**Scope**: small/medium production lines, single-node installs, Windows industrial PCs; Siemens, Mitsubishi, Omron, Rockwell, OPC UA, DL/T 645 meters, IEC 60870-5-104 substations/RTUs, ABB / FANUC / ROS 2 robots. Not yet covered: IEC 61850 / BACnet / CAN, RabbitMQ / MySQL / PostgreSQL downstreams, clustering / HA, rule engine (issues welcome).
+**Scope**: small/medium production lines, single-node installs, Windows industrial PCs; Siemens, Mitsubishi, Omron, Rockwell, OPC UA, DL/T 645 meters, IEC 60870-5-104 substations/RTUs, ABB / FANUC / ROS 2 robots. Not yet covered: IEC 61850 / BACnet / CAN, RabbitMQ / MySQL / PostgreSQL downstreams, clustering / HA, visual dashboards (issues welcome).
 
 ## Features
 
@@ -40,7 +40,7 @@ Polls PLCs and industrial devices on a schedule, ships with an embedded web admi
 - **Multiple outbound channels**: `mqtt` / `http` / `kafka` / `tdengine-v3` / `influxdb-v3` / `iotdb-v2`, with multiple instances per type; message-based channels support custom mapping payloads.
 - **MQTT subscription into time-series databases**: subscribe to JSON messages on an external MQTT broker, map them into collection records via the built-in DSL or a JS script, and write them to TDengine / InfluxDB / IoTDB.
 - **Industrial device collaboration & task scheduling**: robot task management (action / point modes, run snapshots and replay) plus a flow orchestration engine (13 step types, parallel branches, batch sub-flows, DAG canvas), triggered by event rules, cron schedules and alarms — taking the gateway beyond data collection into device collaboration. See [change notes](docs/robot-task-scheduling.md).
-- **Web admin console & Open API**: device objects, address tags, protocols, channels, subscriptions, alarms, logs and API keys — bilingual (EN/中文); `/openApi/*` for MES / ERP integration. Registerable as a Windows service or Linux systemd unit with auto-start and crash restart.
+- **Web admin console & Open API**: device objects, device points, protocols, channels, subscriptions, alarms, logs and API keys — bilingual (EN/中文); `/openApi/*` for MES / ERP integration. Registerable as a Windows service or Linux systemd unit with auto-start and crash restart.
 
 ## Architecture
 
@@ -122,11 +122,11 @@ Console at `http://<host-ip>:9082/admin`; `./data` and `./log` are mounted into 
 
 ## Upgrade Notes (breaking change)
 
-With all protocol drivers moved out of process, the **binary and the `plugins/` directory are released and replaced as a pair**: their `driversdk.APIVersion` must match (a mismatch is rejected at handshake time). This change touches no database state, so swapping the old binary and old `plugins/` back as a pair fully rolls back. See [Version compatibility](docs/version-compatibility.md) for the pairing matrix and [Detailed notes](docs/details.en.md#upgrade-notes-full) for the details.
+With all protocol drivers moved out of process, the **binary and the `plugins/` directory are released and replaced as a pair**: their `driversdk.APIVersion` must match (a mismatch is rejected at handshake time). The current v1.0.0 depends on SDK v0.9.0 and official drivers v0.8.0 with wire `APIVersion` 6 (unchanged in this release, so v0.9.0 plugins need no rebuild); within the same `APIVersion`, swapping the binary and `plugins/` back as a pair rolls back cleanly. See [Version compatibility](docs/version-compatibility.md) for the pairing matrix and [Detailed notes](docs/details.en.md#upgrade-notes-full) for the details.
 
 ## Open API
 
-External systems call these endpoints with a key created under "API Keys" (header `X-Api-Key`): `GET /openApi/device/page` (paged device query) and `GET /openApi/deviceAddress/page` (paged device address query by device ID).
+External systems call these endpoints with a key created under "API Keys" (header `X-Api-Key`), covering device / point queries, alarm details, realtime snapshots, control writes, config sync, device scan, robot tasks and flow orchestration; the full contract, version history and error-code reference are in the [Public API documentation](backend/docs/openApi.md) (the gateway also serves an online copy at `/openApiSecret/doc` from the API Keys page).
 
 ## Configuration
 
@@ -147,6 +147,7 @@ Configuration lives in `backend/default.yaml` (`APP_ENV=dev|prod` switches overr
 | [Version compatibility](docs/version-compatibility.md) (中文) | Release pairing matrix for gateway / official drivers / SDK, and upgrade/rollback rules |
 | [Engineering specs](backend/specs/README.md) (中文) | Layering, directory layout, coding standards |
 | [Push payload contract](backend/specs/push-payload.en.md) · [Parser spec](backend/specs/parser-plugins.md) (中文) | Field semantics for pushed data; mapping DSL / goja script contract |
+| [Public API documentation](backend/docs/openApi.md) (中文) | `/openApi/*` contract, version history and error-code reference (incl. robot tasks and flow orchestration) |
 | [Capacity load-test report](backend/cmd/loadtest/README.en.md) | Per-protocol device/point capacity and tuning advice |
 | [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) | Vulnerability reporting, issues/PRs, release history |
 
