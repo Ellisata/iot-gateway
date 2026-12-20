@@ -30,8 +30,10 @@ const (
 // 子句(自动建表),聚合可把「每设备每轮采集一次往返」合并为「攒批后一次往返」,
 // 显著降低设备量大时的固定开销(见 batchRows / batchIntervalMs 配置)。
 //
-// 子表名 = deviceId_deviceAddressId(自动建表),tag 为 deviceId / deviceAddressId
-// 与物模型编码 / 属性编码(名称可变不作 tag)。同一条语句内子表名必须唯一:
+// 子表名 = deviceId_deviceAddressId[_{物模型编码}_{属性编码}](自动建表,编码存在时追加),
+// tag 为 deviceId / deviceAddressId 与物模型编码 / 属性编码(名称可变不作 tag)。
+// 编码进表名是为了绑定变更后自动落到新子表:TDengine 子表 tag 创建后不可改,
+// 复用旧子表会因 TAGS 值不一致写入永久失败。同一条语句内子表名必须唯一:
 // appendBatch 检测到与已追加子表冲突(跨采集轮次同一设备+点位、不同时间戳)时
 // 返回 false 且不改动状态,调用方应先 flush 再重试,避免跨轮数据被批内去重丢弃。
 type insertBuilder struct {
@@ -54,7 +56,7 @@ func newInsertBuilder(db, prefix string) *insertBuilder {
 func (ib *insertBuilder) appendBatch(collectedAt string, records []model.Record) bool {
 	// 预检:任一记录的子表已在本语句中 → 整体拒绝,不做部分追加
 	for _, r := range records {
-		if _, dup := ib.seen[subtableName(r.DeviceID, r.DeviceAddressID)]; dup {
+		if _, dup := ib.seen[subtableName(r.DeviceID, r.DeviceAddressID, r.ThingModelCode, r.PropertyCode)]; dup {
 			return false
 		}
 	}
@@ -62,7 +64,7 @@ func (ib *insertBuilder) appendBatch(collectedAt string, records []model.Record)
 	batchTS := collectedAtMillis(collectedAt)
 	ib.sb.Grow(len(records) * 24)
 	for _, r := range records {
-		sub := subtableName(r.DeviceID, r.DeviceAddressID)
+		sub := subtableName(r.DeviceID, r.DeviceAddressID, r.ThingModelCode, r.PropertyCode)
 		if _, dup := ib.seen[sub]; dup {
 			continue // 批内重复子表:保留首条
 		}
@@ -212,28 +214,50 @@ func collectedAtMillis(s string) int64 {
 	return time.Now().UnixMilli()
 }
 
-// subtableName 生成子表名:sanitizeIdent 后的 deviceId_deviceAddressId 拼接 + fnv64 哈希后缀。
+// subtableName 生成子表名:sanitizeIdent 后的 deviceId_deviceAddressId
+// 在物模型编码/属性编码任一非空时追加 _{物模型编码}_{属性编码},再拼 fnv64 哈希后缀。
 //
-// 哈希后缀必须恒定追加:消毒会折叠不同原始串(如 "dev-1" 与 "dev_1" 均 → "dev_1"),
-// 若仅靠消毒串做表名,两个不同设备会落到同一子表,而 TAGS(原始串)不同 → TDengine
-// 对已存在子表校验 TAGS 不一致而报错,写入永久失败并阻塞补发队列。
-// 带哈希后缀保证原始 (deviceId, addressId) 与子表名一一映射
+// 编码进表名:TDengine 子表 tag 创建后不可改,物模型/属性绑定变更后若复用旧子表,
+// TAGS 值与旧子表不一致会永久写失败;编码入名后换绑自动落到新子表,旧子表保留为
+// 当时绑定的历史数据。编码任一非空都追加(半绑定状态必须与全空/全有区分),否则
+// 同名不同 tag 同样永久写失败。
+//
+// 哈希后缀必须恒定追加且覆盖全部四个原始字段:消毒会折叠不同原始串(如 "dev-1" 与
+// "dev_1" 均 → "dev_1"),截断也会折叠超长前缀,若仅靠消毒串做表名,不同原始组合会
+// 落到同一子表而 TAGS(原始串)不同 → TDengine 对已存在子表校验 TAGS 不一致而报错,
+// 写入永久失败并阻塞补发队列。带哈希后缀保证原始 (deviceId, addressId,
+// modelCode, propertyCode) 四元组与子表名一一映射
 // (截断到 160 + 16 位 hex,恒 ≤ 177,不超 TDengine 表名上限 192)。
-func subtableName(deviceID, addressID string) string {
+func subtableName(deviceID, addressID, modelCode, propertyCode string) string {
 	base := sanitizeIdent(deviceID) + "_" + sanitizeIdent(addressID)
+	if modelCode != "" || propertyCode != "" {
+		base += "_" + identOrEmpty(modelCode) + "_" + identOrEmpty(propertyCode)
+	}
 	if len(base) > 160 {
 		base = base[:160]
 	}
-	return base + "_" + subtableHash(deviceID, addressID)
+	return base + "_" + subtableHash(deviceID, addressID, modelCode, propertyCode)
 }
 
-// subtableHash 基于原始 deviceId/addressId 计算 fnv64 十六进制后缀(与 sanitizeIdent 无关,
-// 保证消毒碰撞的两组原始串也映射到不同子表)。
-func subtableHash(deviceID, addressID string) string {
+// identOrEmpty 消毒标识符,空串保持空串(区别于 sanitizeIdent("") 返回的 "_")。
+func identOrEmpty(s string) string {
+	if s == "" {
+		return ""
+	}
+	return sanitizeIdent(s)
+}
+
+// subtableHash 基于原始 deviceId/addressId/modelCode/propertyCode 计算 fnv64 十六进制后缀
+// (与 sanitizeIdent 无关,保证消毒/截断碰撞的原始组合也映射到不同子表)。
+func subtableHash(deviceID, addressID, modelCode, propertyCode string) string {
 	h := fnv.New64a()
 	h.Write([]byte(deviceID))
 	h.Write([]byte("|"))
 	h.Write([]byte(addressID))
+	h.Write([]byte("|"))
+	h.Write([]byte(modelCode))
+	h.Write([]byte("|"))
+	h.Write([]byte(propertyCode))
 	return strconv.FormatUint(h.Sum64(), 16)
 }
 

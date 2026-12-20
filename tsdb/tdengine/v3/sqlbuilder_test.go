@@ -102,15 +102,15 @@ func TestBuildInsertSQL(t *testing.T) {
 	// 值族:每行恰一值列非空、其余 NULL,value_kind 记录声明类别(列顺序与建表一致)
 	checks := []string{
 		"INSERT INTO ",
-		"iot_db." + subtableName("dev-1", "40001") + " USING iot_db.s_hand",
+		"iot_db." + subtableName("dev-1", "40001", "th_sensor", "temperature") + " USING iot_db.s_hand",
 		"TAGS ('dev-1', '40001', 'th_sensor', 'temperature')", // 稳定标识 + 物模型/属性编码;名称不入库
 		"TAGS ('dev-1', '40003', '', '')",                     // 未绑定物模型:编码为空串
 		fmt.Sprintf("VALUES (%d, NULL, 1280, NULL, NULL, 'int', 192)", wantTS(collectedAt)),
-		"iot_db." + subtableName("dev-1", "40003") + " USING iot_db.s_hand",
+		"iot_db." + subtableName("dev-1", "40003", "", "") + " USING iot_db.s_hand",
 		fmt.Sprintf("VALUES (%d, true, NULL, NULL, NULL, 'bool', 192)", wantTS(collectedAt)), // Boolean 1 → true
-		"iot_db." + subtableName("dev-1", "40005") + " USING iot_db.s_hand",
+		"iot_db." + subtableName("dev-1", "40005", "", "") + " USING iot_db.s_hand",
 		fmt.Sprintf("VALUES (%d, NULL, NULL, 25.5, NULL, 'float', 192)", wantTS(collectedAt)), // Float 25.5000 → 25.5
-		"iot_db." + subtableName("dev-1", "40007") + " USING iot_db.s_hand",
+		"iot_db." + subtableName("dev-1", "40007", "", "") + " USING iot_db.s_hand",
 		"'AB\\'C', 'string', 0)", // 字符串转义 + quality=0（坏、未归类）
 	}
 	// 名称字段不应出现在 SQL 中
@@ -170,7 +170,7 @@ func TestBuildInsertSQLDedupSubtable(t *testing.T) {
 		rec("dev-1", "40001", driver.KindInt, "999", 192), // 同子表(同设备+点位):应被去重
 	}
 	sql := buildInsertSQL("iot_db", "s_hand", "2026-08-18 10:00:00", records)
-	if strings.Count(sql, subtableName("dev-1", "40001")+" USING") != 1 {
+	if strings.Count(sql, subtableName("dev-1", "40001", "", "")+" USING") != 1 {
 		t.Errorf("duplicate subtable should be deduped to 1\nSQL: %s", sql)
 	}
 	if strings.Contains(sql, ", 999, NULL") {
@@ -199,8 +199,8 @@ func TestInsertBuilderAggregatesBatches(t *testing.T) {
 	if strings.Count(sql, "USING iot_db.s_hand") != 2 {
 		t.Errorf("expected 2 subtable clauses in one INSERT, got %d", strings.Count(sql, "USING iot_db.s_hand"))
 	}
-	if !strings.Contains(sql, subtableName("dev-1", "40001")+" USING") ||
-		!strings.Contains(sql, subtableName("dev-2", "40001")+" USING") {
+	if !strings.Contains(sql, subtableName("dev-1", "40001", "", "")+" USING") ||
+		!strings.Contains(sql, subtableName("dev-2", "40001", "", "")+" USING") {
 		t.Errorf("both device subtables should be present\nSQL: %s", sql)
 	}
 }
@@ -219,7 +219,7 @@ func TestInsertBuilderCollisionAcrossBatches(t *testing.T) {
 	}
 	// 拒绝时状态不得改动:首条仍在,冲突值未混入
 	sql := ib.String()
-	sub := subtableName("dev-1", "40001") + " USING"
+	sub := subtableName("dev-1", "40001", "", "") + " USING"
 	if strings.Count(sql, sub) != 1 {
 		t.Errorf("rejected batch must not mutate builder, USING count=%d", strings.Count(sql, sub))
 	}
@@ -256,7 +256,7 @@ func TestInsertBuilderDedupWithinBatch(t *testing.T) {
 		t.Fatal("batch with internal duplicates should append")
 	}
 	sql := ib.String()
-	sub := subtableName("dev-1", "40001") + " USING"
+	sub := subtableName("dev-1", "40001", "", "") + " USING"
 	if strings.Count(sql, sub) != 1 {
 		t.Errorf("within-batch duplicate subtable should be deduped to 1, got %d", strings.Count(sql, sub))
 	}
@@ -306,22 +306,77 @@ func TestTruncateOversizedValue(t *testing.T) {
 
 func TestSubtableName(t *testing.T) {
 	// 消毒 + 恒定哈希后缀:非法字符替换为下划线,地址以数字开头时补下划线前缀
-	if got := subtableName("dev-1", "40001"); got != "dev_1__40001_"+subtableHash("dev-1", "40001") {
+	if got := subtableName("dev-1", "40001", "", ""); got != "dev_1__40001_"+subtableHash("dev-1", "40001", "", "") {
 		t.Errorf("subtableName = %q", got)
+	}
+	// 编码存在时追加到子表名:绑定变更后落到新子表,避免复用旧子表 tag 不一致
+	withCodes := subtableName("dev-1", "40001", "th_sensor", "temperature")
+	if want := "dev_1__40001_th_sensor_temperature_" + subtableHash("dev-1", "40001", "th_sensor", "temperature"); withCodes != want {
+		t.Errorf("encoded subtableName = %q, want %q", withCodes, want)
+	}
+	if withCodes == subtableName("dev-1", "40001", "", "") {
+		t.Errorf("bound and unbound subtables must differ, both %q", withCodes)
+	}
+	// 绑定变更 / 半绑定状态都必须映射到不同子表(同名不同 tag 会永久写失败)
+	variants := []string{
+		subtableName("dev-1", "40001", "", ""),
+		subtableName("dev-1", "40001", "th_sensor", "temperature"),
+		subtableName("dev-1", "40001", "th_sensor", "humidity"),
+		subtableName("dev-1", "40001", "th_other", "temperature"),
+		subtableName("dev-1", "40001", "th_sensor", ""),
+		subtableName("dev-1", "40001", "", "temperature"),
+	}
+	seen := make(map[string]int, len(variants))
+	for i, v := range variants {
+		if j, dup := seen[v]; dup {
+			t.Errorf("variants %d and %d share subtable name %q", i, j, v)
+		}
+		seen[v] = i
 	}
 	// 超长:截断到 160 + 哈希后缀,保证不超 TDengine 192 字符上限
 	long := strings.Repeat("a", 120)
-	got := subtableName(long, long)
+	got := subtableName(long, long, long, long)
 	if len(got) > 191 {
 		t.Errorf("subtableName too long: len=%d", len(got))
 	}
-	if !strings.HasSuffix(got, "_"+fnvHash(long+"|"+long)) {
+	if !strings.HasSuffix(got, "_"+fnvHash(long+"|"+long+"|"+long+"|"+long)) {
 		t.Errorf("subtableName should carry fnv64 hash suffix, got %q", got)
 	}
 	// 消毒碰撞的原始串必须映射到不同子表:旧实现(仅消毒串)会共用子表名而 TAGS 不同,
 	// 导致 TDengine 写入永久失败
-	if a, b := subtableName("dev-1", "40001"), subtableName("dev_1", "40001"); a == b {
+	if a, b := subtableName("dev-1", "40001", "", ""), subtableName("dev_1", "40001", "", ""); a == b {
 		t.Errorf("sanitize-colliding raw IDs must map to distinct subtables, both %q", a)
+	}
+	// 消毒碰撞的编码同样必须映射到不同子表(哈希覆盖编码,不只是点位)
+	if a, b := subtableName("dev-1", "40001", "th-a", "p"), subtableName("dev-1", "40001", "th_a", "p"); a == b {
+		t.Errorf("sanitize-colliding model codes must map to distinct subtables, both %q", a)
+	}
+}
+
+// TestInsertBuilderRebindCreatesNewSubtable 钉住换绑行为:同一设备+点位在物模型/属性
+// 编码变更后必须生成新子表(同一条 INSERT 内各自成表,而非被批内去重吞掉)。
+func TestInsertBuilderRebindCreatesNewSubtable(t *testing.T) {
+	ib := newInsertBuilder("iot_db", "s_hand")
+	oldRec := rec("dev-1", "40001", driver.KindInt, "1", 192)
+	oldRec.ThingModelCode, oldRec.PropertyCode = "th_sensor", "temperature"
+	newRec := rec("dev-1", "40001", driver.KindInt, "2", 192)
+	newRec.ThingModelCode, newRec.PropertyCode = "th_sensor", "humidity"
+
+	// 换绑后同一窗口追加:子表名不同,不冲突,两张子表都写入
+	if !ib.appendBatch("2026-08-18 10:00:00", []model.Record{oldRec}) {
+		t.Fatal("first batch should append")
+	}
+	if !ib.appendBatch("2026-08-18 10:00:01", []model.Record{newRec}) {
+		t.Fatal("rebound record should target a new subtable and append")
+	}
+	sql := ib.String()
+	if strings.Count(sql, "USING iot_db.s_hand") != 2 {
+		t.Errorf("rebind should create 2 subtables in one INSERT, got %d\nSQL: %s",
+			strings.Count(sql, "USING iot_db.s_hand"), sql)
+	}
+	if !strings.Contains(sql, subtableName("dev-1", "40001", "th_sensor", "temperature")+" USING") ||
+		!strings.Contains(sql, subtableName("dev-1", "40001", "th_sensor", "humidity")+" USING") {
+		t.Errorf("both binding subtables should be present\nSQL: %s", sql)
 	}
 }
 

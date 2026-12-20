@@ -205,9 +205,10 @@ func (c *Config) dsn() string {
 //
 // 列/tag 名统一 snake_case(与数据库命名规范一致)。
 // 每条采集记录经 `INSERT ... USING {stable} TAGS(...)` 自动创建子表,
-// 子表名 = deviceId_deviceAddressId。tag 为稳定标识 device_id / device_address_id
-// 与物模型编码 thing_model_code / 属性编码 property_code;名称可变不作 tag
-// (子表 tag 值不可变更,存名称会陈旧),名称查询/展示走设备配置关联。
+// 子表名 = deviceId_deviceAddressId(编码存在时追加 _{物模型编码}_{属性编码},
+// 绑定变更后自动落到新子表,旧子表保留为当时绑定的历史)。tag 为稳定标识
+// device_id / device_address_id 与物模型编码 thing_model_code / 属性编码 property_code;
+// 名称可变不作 tag(子表 tag 值不可变更,存名称会陈旧),名称查询/展示走设备配置关联。
 // 值列宽度与写入侧截断保持一致:value_str → maxValueStr、value_kind → maxKindLen、
 // tag → maxTagLen(sqlbuilder.go)。
 //
