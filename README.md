@@ -5,18 +5,17 @@
 [![CI](https://github.com/Ellisata/iot-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Ellisata/iot-gateway/actions/workflows/ci.yml) ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 [![Release](https://img.shields.io/github/v/tag/Ellisata/iot-gateway?label=release&sort=semver&color=green)](https://github.com/Ellisata/iot-gateway/releases) ![Go](https://img.shields.io/badge/go-1.26-00ADD8)
 
-**一个可执行文件 + 一个 `plugins/` 目录，就能在工控机上采集 PLC 数据并推送到 MQTT / TDengine / InfluxDB / IoTDB —— 不用装数据库，不用装运行时。**
-
-定时轮询 PLC / 工业设备，内嵌 Web 管理控制台；支持 Windows 服务 / Linux systemd / Docker 部署。
+**在工控机上采集 PLC 数据，通常要装运行时、数据库和一堆协议驱动，还得长期维护它们。** iot-gateway 用一个可执行文件 + 一个 `plugins/` 目录替代这一切：定时轮询 PLC / 工业设备，把数据推送到 MQTT / TDengine / InfluxDB / IoTDB —— 不用装数据库，不用装运行时。支持 Windows 服务 / Linux systemd / Docker 部署。
 
 <!-- 控制台演示动图（Markdown 会清洗 <video>，GIF 是唯一可直接播放的形式） -->
 ![管理控制台概览](docs/images/demo.zh.gif)
 
-## 为什么是它
-
 - **单二进制，零外部依赖** —— 前端 `go:embed` 内嵌、SQLite 纯 Go 实现（免 CGO）；主程序 + `plugins/` 即完整系统。
 - **协议驱动进程隔离** —— 18 种协议全部是 `plugins/` 下的独立进程：崩溃自动退避重启、卡死自动回收、替换二进制即热升级，主程序不受影响。
-- **按现场设计** —— 断网数据落本地 outbox 并自动补发、变化才推送、配置零中断热加载、设备/点位自动扫描。
+- **开箱自带 18 种协议** —— 西门子 S7、三菱 MC、欧姆龙 FINS、罗克韦尔 / 欧姆龙 / FANUC CIP、Modbus RTU/TCP、OPC UA、DL/T 645 电表、IEC 104、ABB RWS、ROS 2。
+- **可靠的推送链路** —— 本地持久化 outbox 断网自动补发、变化才推送、配置零中断热加载；采集失败与通道断连自动报警。
+- **多通道外发** —— MQTT / HTTP / Kafka / TDengine / InfluxDB / IoTDB，消息类通道支持自定义映射载荷。
+- **内嵌 Web 控制台与开放接口** —— 中英双语控制台，管理设备、点位、协议、通道、报警、日志与流程；`/openApi/*` 供 MES / ERP 对接。
 
 ## 5 分钟试用
 

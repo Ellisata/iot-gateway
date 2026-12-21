@@ -5,18 +5,17 @@ English | [简体中文](README.md)
 [![CI](https://github.com/Ellisata/iot-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Ellisata/iot-gateway/actions/workflows/ci.yml) ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 [![Release](https://img.shields.io/github/v/tag/Ellisata/iot-gateway?label=release&sort=semver&color=green)](https://github.com/Ellisata/iot-gateway/releases) ![Go](https://img.shields.io/badge/go-1.26-00ADD8)
 
-**One executable + a `plugins/` directory is all it takes to poll PLCs on an industrial PC and push data to MQTT / TDengine / InfluxDB / IoTDB — no database, no runtime to install.**
-
-Polls PLCs and industrial devices on a schedule, ships with an embedded web admin console, and deploys as a Windows service, a Linux systemd unit or a Docker container.
+**Collecting PLC data on a factory PC usually means installing a runtime, a database and a pile of protocol drivers — then keeping them all alive.** iot-gateway replaces that with **one executable + a `plugins/` directory**: it polls PLCs and industrial devices on schedule and pushes the data to MQTT / TDengine / InfluxDB / IoTDB — no database, no runtime to install. Deploys as a Windows service, a Linux systemd unit or a Docker container.
 
 <!-- Admin console tour GIF (Markdown sanitizes <video>; a GIF is the only directly playable form) -->
 ![Admin console](docs/images/demo.en.gif)
 
-## Why iot-gateway
-
 - **Single binary, zero external dependencies** — the frontend is embedded via `go:embed` and SQLite is pure Go (CGO-free); the binary plus `plugins/` is the whole system.
 - **Process-isolated protocol drivers** — all 18 protocols run as separate `plugins/` processes: crashes restart with backoff, wedged processes are recycled, and replacing a binary hot-upgrades the driver without touching the gateway.
-- **Built for the field** — a persistent local outbox with automatic replay, change-only push, zero-downtime config reload, and device/point scanning.
+- **18 protocols out of the box** — Siemens S7, Mitsubishi MC, Omron FINS, Rockwell / Omron / FANUC CIP, Modbus RTU/TCP, OPC UA, DL/T 645 meters, IEC 104, ABB RWS and ROS 2.
+- **Reliable delivery** — persistent local outbox with automatic replay, change-only push, zero-downtime config reload, and alarms on poll or channel failures.
+- **Multiple outbound channels** — MQTT, HTTP, Kafka, TDengine, InfluxDB and IoTDB, with custom payload mapping for message-based channels.
+- **Embedded web console & Open API** — a bilingual admin console for devices, points, protocols, channels, alarms, logs and flows; `/openApi/*` for MES / ERP integration.
 
 ## Try it in 5 minutes
 
